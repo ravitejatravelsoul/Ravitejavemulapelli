@@ -3,8 +3,9 @@ import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { join, dirname } from "node:path";
-import { readFile, workspaceExists } from "./workspace-service.ts";
+import { readFile, workspaceExists, getWorkspaceRootDir, createWorkspace, listFiles, writeFile } from "./workspace-service.ts";
 import { runCommand, startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
 
 /**
@@ -144,9 +145,15 @@ interface BackendStartSuccess {
   port: number;
   dbDir: string;
   dbPath: string;
+  scratchProjectId: string;
   dbConnected: boolean | undefined;
   healthStatus: number | undefined;
   healthBody: string | undefined;
+}
+
+/** Removes the isolated scratch copy of the workspace a verification run installed/started in — see `startVerifiedBackend`'s own docblock for why this must never be the real, GitHub-synced workspace. Safe to call even if the scratch workspace was never created. */
+function cleanupScratchWorkspace(scratchProjectId: string): void {
+  rmSync(getWorkspaceRootDir(scratchProjectId), { recursive: true, force: true });
 }
 
 /**
@@ -156,9 +163,29 @@ interface BackendStartSuccess {
  * install`, a real `npm start` bound to a fresh port and DB file, polling
  * `/__office_health`), extracted so `runFullStackVerification` below can
  * reuse the exact same real startup instead of a second, divergent copy
- * of it. The caller owns the returned `proc`/`dbDir` and is responsible
- * for stopping/cleaning them up — this never tears down on success,
- * only on its own internal failure paths.
+ * of it. The caller owns the returned `proc`/`dbDir`/`scratchProjectId`
+ * and is responsible for stopping/cleaning them up — this never tears
+ * down on success, only on its own internal failure paths.
+ *
+ * Real incident, Scenario B acceptance run (2026-11-27): `npm install`/
+ * `npm start` run with `projectId` directly execute inside
+ * `getWorkspaceRootDir(projectId)` (command-execution-service.ts's own,
+ * unchanged "cwd is always the project's own workspace root" invariant)
+ * — the SAME directory Remote Mode's `uploadWorkspace` scans and syncs
+ * back to GitHub, one Contents API call per file. A real `npm install`
+ * writes hundreds to thousands of `node_modules` files into that exact
+ * directory; the very next `uploadWorkspace` call then tried to upload
+ * every one of them individually, hanging for the entire remainder of
+ * the job and getting killed by GitHub Actions' own 15-minute job
+ * timeout — confirmed from the real cancelled run's own logs (a 14-
+ * minute gap between "uploading changed workspace files" and the
+ * external cancellation, with the task's own execution having already
+ * finished in under 15 seconds). Installing and starting the backend in
+ * an isolated SCRATCH workspace (a different, synthetic project id
+ * under the same local workspace root, copied from — never shared with
+ * — the real one) keeps every install artifact completely outside what
+ * `uploadWorkspace`/`downloadWorkspace` ever look at, since both key
+ * strictly off the real `projectId`.
  */
 async function startVerifiedBackend(
   projectId: string,
@@ -198,6 +225,16 @@ async function startVerifiedBackend(
     );
   }
 
+  // Copy the real workspace's files into an isolated scratch workspace
+  // BEFORE installing anything — see this function's own docblock for
+  // why `npm install`/`npm start` must never run directly against the
+  // real, GitHub-synced workspace directory.
+  const scratchProjectId = `${projectId}-verify-${randomUUID().slice(0, 8)}`;
+  await createWorkspace(scratchProjectId);
+  for (const relativePath of await listFiles(projectId)) {
+    await writeFile(scratchProjectId, relativePath, await readFile(projectId, relativePath));
+  }
+
   // Deliberately NOT --ignore-scripts: a legitimate generated backend
   // following this module's own DB_PATH/SQLite contract commonly depends
   // on a package like better-sqlite3, whose native binding is built by
@@ -206,15 +243,15 @@ async function startVerifiedBackend(
   // The accepted residual risk (a malicious/compromised dependency's
   // install script running real code) is bounded the same way the rest
   // of this module already is: no host secret ever reaches this process
-  // (sanitizedEnv()), the workspace stays confined to this one project's
-  // own directory, and in production this always runs inside a single
-  // ephemeral GitHub Actions VM destroyed at the end of the job — never
-  // a long-lived or shared host. Outbound network access from this
-  // install step (and from the started backend itself) is NOT currently
-  // restricted; see this module's own docblock.
+  // (sanitizedEnv()), the workspace stays confined to this one (scratch)
+  // project's own directory, and in production this always runs inside
+  // a single ephemeral GitHub Actions VM destroyed at the end of the
+  // job — never a long-lived or shared host. Outbound network access
+  // from this install step (and from the started backend itself) is NOT
+  // currently restricted; see this module's own docblock.
   const npm = resolveNpmInvocation();
   const install = await runCommand({
-    projectId,
+    projectId: scratchProjectId,
     executable: npm.executable,
     args: [...npm.prefixArgs, "install", "--no-audit", "--no-fund"],
     allowedExecutables: [npm.executable],
@@ -222,6 +259,7 @@ async function startVerifiedBackend(
     timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
   });
   if (install.exitCode !== 0) {
+    cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `"npm install" failed (exit code ${install.exitCode ?? "unknown"}, timed out: ${install.timedOut}).`, {
       stdout: install.stdout.slice(-4000),
       stderr: install.stderr.slice(-4000),
@@ -233,7 +271,7 @@ async function startVerifiedBackend(
   const dbPath = join(dbDir, "verification.sqlite");
 
   const proc = startManagedProcess({
-    projectId,
+    projectId: scratchProjectId,
     executable: npm.executable,
     args: [...npm.prefixArgs, "start"],
     allowedExecutables: [npm.executable],
@@ -255,6 +293,7 @@ async function startVerifiedBackend(
     const out = proc.getOutput();
     await proc.stop();
     rmSync(dbDir, { recursive: true, force: true });
+    cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `The backend process exited on its own before becoming ready (exit code ${exit?.exitCode ?? "unknown"}, signal ${exit?.signal ?? "none"}).`, {
       stdout: out.stdout.slice(-4000),
       stderr: out.stderr.slice(-4000),
@@ -264,6 +303,7 @@ async function startVerifiedBackend(
     const out = proc.getOutput();
     await proc.stop();
     rmSync(dbDir, { recursive: true, force: true });
+    cleanupScratchWorkspace(scratchProjectId);
     const sawSomething = health.status !== undefined ? ` (last saw HTTP ${health.status} from ${healthPath}, never 2xx)` : "";
     return finish("FAIL", `The backend never responded successfully on ${healthPath} (port ${port}) within the startup timeout${sawSomething}.`, {
       stdout: out.stdout.slice(-4000),
@@ -287,6 +327,7 @@ async function startVerifiedBackend(
   if (dbConnected === false) {
     await proc.stop();
     rmSync(dbDir, { recursive: true, force: true });
+    cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `The backend responded on ${healthPath}, but its own health check reports it is not connected to its database ("dbConnected": false).`, {
       port,
       healthStatus: health.status,
@@ -294,7 +335,7 @@ async function startVerifiedBackend(
     });
   }
 
-  return { ok: true, proc, port, dbDir, dbPath, dbConnected, healthStatus: health.status, healthBody: health.body };
+  return { ok: true, proc, port, dbDir, dbPath, scratchProjectId, dbConnected, healthStatus: health.status, healthBody: health.body };
 }
 
 export async function runBackendVerification(
@@ -315,6 +356,7 @@ export async function runBackendVerification(
   } finally {
     await started.proc.stop();
     rmSync(started.dbDir, { recursive: true, force: true });
+    cleanupScratchWorkspace(started.scratchProjectId);
   }
 }
 
@@ -397,5 +439,6 @@ export async function runFullStackVerification(
   } finally {
     await started.proc.stop();
     rmSync(started.dbDir, { recursive: true, force: true });
+    cleanupScratchWorkspace(started.scratchProjectId);
   }
 }

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeFile, createWorkspace } from "../workspace-service.ts";
+import { writeFile, createWorkspace, listFiles, getWorkspaceRootDir } from "../workspace-service.ts";
 import { runBackendVerification, runFullStackVerification } from "../backend-verification.ts";
+import { existsSync } from "node:fs";
 
 /**
  * Real end-to-end coverage for Priority 0 #8's first increment: a real
@@ -185,6 +186,33 @@ describe("runBackendVerification", () => {
     const result = await runBackendVerification(id, { startTimeoutMs: 5000 });
 
     assert.equal(result.status, "PASS", JSON.stringify(result));
+  });
+
+  // Real incident, Scenario B acceptance run (2026-11-27): npm install
+  // used to run directly inside the project's own real, GitHub-synced
+  // workspace directory — the exact directory Remote Mode's
+  // uploadWorkspace() scans and uploads one file at a time. A real `npm
+  // install` writes hundreds of node_modules files into that directory,
+  // and the very next uploadWorkspace() call then hung for the rest of
+  // the job trying to upload every single one of them individually,
+  // getting killed by GitHub Actions' own 15-minute job timeout. Proves
+  // the real workspace this project's own files live in stays exactly
+  // as it was — no node_modules, no package-lock.json — after a real
+  // verification run.
+  test("npm install never pollutes the project's own real workspace directory — it runs in an isolated scratch copy", async () => {
+    const id = "workspace-isolation-project";
+    await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
+    await writeFile(id, "server.js", WORKING_SERVER_JS);
+
+    const filesBefore = await listFiles(id);
+    const result = await runBackendVerification(id, { healthPath: "/health" });
+    assert.equal(result.status, "PASS", JSON.stringify(result));
+
+    const filesAfter = await listFiles(id);
+    assert.deepEqual(filesAfter, filesBefore, "the real workspace's own file list must be completely unchanged by verification");
+    assert.ok(!filesAfter.some((f) => f.startsWith("node_modules/")), "node_modules must never land in the real, GitHub-synced workspace");
+    assert.ok(!filesAfter.includes("package-lock.json"), "a lockfile npm generates during install must never land in the real workspace either");
+    assert.ok(!existsSync(join(getWorkspaceRootDir(id), "node_modules")), "no node_modules directory should exist on disk under the real workspace root at all");
   });
 });
 
