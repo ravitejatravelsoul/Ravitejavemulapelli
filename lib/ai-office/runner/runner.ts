@@ -202,7 +202,15 @@ export async function runOneCycle(
 
     return { kind: "executed", detail: { taskId: candidate.id, outcome: result.outcome } };
   } catch (error) {
-    return { kind: "error", detail: { message: (error as Error).message } };
+    // Real incident, Scenario B acceptance run (2026-11-29): an uncaught
+    // exception here used to surface with only its bare `.message`,
+    // with no stack — real production exceptions (an intermittent,
+    // environment-specific ENOENT found only on a real GitHub Actions
+    // runner, not locally) were effectively undiagnosable from this log
+    // alone. The stack is pure diagnostic text, never anything to act
+    // on programmatically — safe to add unconditionally.
+    const err = error as Error;
+    return { kind: "error", detail: { message: err.message, stack: err.stack } };
   }
 }
 
