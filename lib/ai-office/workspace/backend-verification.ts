@@ -235,6 +235,23 @@ async function startVerifiedBackend(
     await writeFile(scratchProjectId, relativePath, await readFile(projectId, relativePath));
   }
 
+  // Real incident, Scenario B acceptance run (2026-11-29): a real `npm
+  // install` run here intermittently failed with "ENOENT ... ,
+  // open '.../node_modules/wide-align/index.js'" — reproducible in
+  // production (a real GitHub Actions runner) but NOT locally against
+  // the identical workspace content, consistent with a corrupted or
+  // partially-written entry in the SHARED, PERSISTENT npm cache that
+  // runner restores via `actions/cache@v4` (the exact same cache
+  // directory `npm install` uses by default, host-wide, for every
+  // process — including this office engine's OWN `npm ci`). An
+  // untrusted generated project's dependency tree has no business ever
+  // reading from or writing to that same persistent, cross-run cache
+  // at all — an isolated, per-verification cache directory (deleted
+  // alongside the rest of the scratch workspace) means a corrupted or
+  // malicious entry from one verification can never affect another
+  // verification, a later run, or the engine's own tooling.
+  const npmCacheDir = mkdtempSync(join(tmpdir(), "ai-office-backend-npm-cache-"));
+
   // Deliberately NOT --ignore-scripts: a legitimate generated backend
   // following this module's own DB_PATH/SQLite contract commonly depends
   // on a package like better-sqlite3, whose native binding is built by
@@ -250,14 +267,19 @@ async function startVerifiedBackend(
   // from this install step (and from the started backend itself) is NOT
   // currently restricted; see this module's own docblock.
   const npm = resolveNpmInvocation();
-  const install = await runCommand({
-    projectId: scratchProjectId,
-    executable: npm.executable,
-    args: [...npm.prefixArgs, "install", "--no-audit", "--no-fund"],
-    allowedExecutables: [npm.executable],
-    purpose: "install backend dependencies for verification",
-    timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
-  });
+  let install: Awaited<ReturnType<typeof runCommand>>;
+  try {
+    install = await runCommand({
+      projectId: scratchProjectId,
+      executable: npm.executable,
+      args: [...npm.prefixArgs, "install", "--no-audit", "--no-fund", "--cache", npmCacheDir],
+      allowedExecutables: [npm.executable],
+      purpose: "install backend dependencies for verification",
+      timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
+    });
+  } finally {
+    rmSync(npmCacheDir, { recursive: true, force: true });
+  }
   if (install.exitCode !== 0) {
     cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `"npm install" failed (exit code ${install.exitCode ?? "unknown"}, timed out: ${install.timedOut}).`, {

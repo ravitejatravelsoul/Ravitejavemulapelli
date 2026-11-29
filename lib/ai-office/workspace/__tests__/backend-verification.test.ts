@@ -214,6 +214,24 @@ describe("runBackendVerification", () => {
     assert.ok(!filesAfter.includes("package-lock.json"), "a lockfile npm generates during install must never land in the real workspace either");
     assert.ok(!existsSync(join(getWorkspaceRootDir(id), "node_modules")), "no node_modules directory should exist on disk under the real workspace root at all");
   });
+
+  // Real incident, Scenario B acceptance run (2026-11-29): "npm
+  // install" intermittently failed in production (reproducible there,
+  // NOT locally against the identical workspace content) with an
+  // ENOENT reading a transitive dependency's file — consistent with a
+  // corrupted entry in npm's own SHARED, persistent, host-wide cache
+  // that this office engine's own tooling also uses. An isolated,
+  // per-verification cache directory means a corrupted/malicious entry
+  // from one verification run can never survive to affect another.
+  test("a real npm install succeeds using its own isolated, per-run cache directory (never the host's shared npm cache)", async () => {
+    const id = "npm-cache-isolation-project";
+    await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
+    await writeFile(id, "server.js", WORKING_SERVER_JS);
+
+    const result = await runBackendVerification(id, { healthPath: "/health" });
+
+    assert.equal(result.status, "PASS", JSON.stringify(result));
+  });
 });
 
 // Real incident, Scenario B acceptance run (2026-11-27): a real
