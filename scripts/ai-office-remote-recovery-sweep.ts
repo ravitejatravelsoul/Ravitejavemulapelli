@@ -2,7 +2,7 @@ import "server-only";
 import { findEligibleTasks } from "../lib/ai-office/runner/eligibility.ts";
 import { hydrateEphemeralDb, readOfficeState, readProjectBundle, remoteClientFromEnv } from "../lib/ai-office/remote/remote-state-store.ts";
 import { readProjectsIndex } from "../lib/ai-office/remote/remote-dashboard-store.ts";
-import { GitHubClient } from "../lib/ai-office/remote/github-client.ts";
+import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-client.ts";
 
 /**
  * Remote Mode's lightweight self-healing sweep (Phase R10) — run on a
@@ -35,8 +35,31 @@ function log(message: string): void {
   console.log(`[recovery-sweep] ${message}`);
 }
 
+/**
+ * Real incident, Scenario B acceptance run (2026-11-29): the runtime
+ * repo's own GitHub App installation token exhausted its hourly quota
+ * — a sweep that then blindly dispatched a worker run for every
+ * IN_PROGRESS project with eligible work would just burn a fresh
+ * dispatch (and the worker's own real API calls) straight into another
+ * guaranteed-to-fail cycle, wasting Actions minutes without recovering
+ * anything. This is scripts/ai-office-remote-worker.ts's own pre-flight
+ * check, reused here as the sweep's half of "automatically resume once
+ * throttling clears" — a quota genuinely still low here skips the
+ * ENTIRE sweep (not just dispatch) and leaves the real recovery to the
+ * sweep's own next scheduled run, same as the worker leaves it to this
+ * sweep.
+ */
+const MIN_SAFE_REMAINING = Number(process.env.AI_OFFICE_REMOTE_MIN_SAFE_RATE_LIMIT ?? 50);
+
 async function main(): Promise<void> {
   const remoteConfig = remoteClientFromEnv();
+
+  const quota = await checkRateLimit(remoteConfig);
+  if (quota.remaining < MIN_SAFE_REMAINING) {
+    log(`GitHub API rate limit too low to safely sweep (remaining=${quota.remaining}/${quota.limit}, resets at ${new Date(quota.resetAt).toISOString()}) — skipping this sweep entirely. The next scheduled sweep will retry.`);
+    return;
+  }
+
   const { state: office } = await readOfficeState(remoteConfig);
 
   if (office.state !== "OPEN") {

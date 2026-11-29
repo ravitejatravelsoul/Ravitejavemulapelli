@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hydrateEphemeralDb, DEFAULT_OFFICE_REMOTE_STATE } from "./remote-state-store.ts";
-import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility } from "./model-catalog.ts";
+import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility, ModelCatalogLeasedError } from "./model-catalog.ts";
 import { upsertModelRegistryEntry, recordModelOutcome } from "../domain/model-registry.ts";
 import { selectFreeModel } from "../agents/free-model-router.ts";
 
@@ -38,9 +38,40 @@ test("office lease serializes workers and CAS refuses concurrent catalog edits",
   };
   const config={token:"test",owner:"test",repo:"test",branch:"test"};
   try{
-    const held=await acquireModelCatalog(config);await assert.rejects(acquireModelCatalog(config),/leased/);
+    const held=await acquireModelCatalog(config);
+    await assert.rejects(acquireModelCatalog(config), (error:unknown)=>{
+      assert.ok(error instanceof ModelCatalogLeasedError,"a caller must be able to reliably recognize this as 'busy, try later', not a generic failure");
+      assert.match((error as Error).message,/leased/);
+      return true;
+    });
     sha+="concurrent";await assert.rejects(commitModelCatalog(config,held,db),/conflict/i);
     assert.ok(JSON.parse(content).lease);
+  }finally{globalThis.fetch=original;db.close();}
+});
+
+// Real incident, Scenario B acceptance run (2026-11-29): the GitHub
+// Actions `concurrency` group only serializes runs for the SAME
+// project — two DIFFERENT projects' workers can legitimately acquire
+// this single, global catalog lease at the same moment. Before this,
+// the LOSER of that real CAS race surfaced as a bare GitHubContent
+// ConflictError the worker had no way to distinguish from a genuine
+// bug, so it crashed instead of deferring gracefully.
+test("acquireModelCatalog reports a real concurrent-acquire race as ModelCatalogLeasedError, not a bare conflict error",async()=>{
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null);
+  const content=JSON.stringify(exportModelCatalog(db));
+  const original=globalThis.fetch;
+  // Both readers see lease:null (the real sha); every PUT is told its sha is stale, simulating losing the race to a concurrent acquirer.
+  globalThis.fetch=async(_url,init)=>{
+    if(!init?.method||init.method==="GET")return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha:"real-sha"});
+    return new Response("conflict",{status:409});
+  };
+  const config={token:"test",owner:"test",repo:"test",branch:"test"};
+  try{
+    await assert.rejects(acquireModelCatalog(config),(error:unknown)=>{
+      assert.ok(error instanceof ModelCatalogLeasedError,"a lost CAS race must be reported the same recoverable way as an already-visible lease");
+      assert.match((error as Error).message,/race/i);
+      return true;
+    });
   }finally{globalThis.fetch=original;db.close();}
 });
 

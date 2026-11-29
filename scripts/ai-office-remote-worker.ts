@@ -17,8 +17,8 @@ import {
   GitHubContentConflictError,
 } from "../lib/ai-office/remote/remote-state-store.ts";
 import { downloadWorkspace, uploadWorkspace } from "../lib/ai-office/remote/remote-workspace-sync.ts";
-import { GitHubClient } from "../lib/ai-office/remote/github-client.ts";
-import { acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease } from "../lib/ai-office/remote/model-catalog.ts";
+import { GitHubClient, GitHubRateLimitError, checkRateLimit, getGlobalGitHubRequestCount } from "../lib/ai-office/remote/github-client.ts";
+import { acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, ModelCatalogLeasedError } from "../lib/ai-office/remote/model-catalog.ts";
 import { restoreProviderTokenWindows } from "../lib/ai-office/agents/agent-runner.ts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -62,6 +62,25 @@ function log(message: string): void {
   console.log(`[remote-worker] ${message}`);
 }
 
+/**
+ * Real incident, Scenario B acceptance run (2026-11-29): the runtime
+ * repo's own GitHub App installation token exhausted its hourly API
+ * quota mid-cycle, and the worker treated it exactly like a fatal
+ * application error — no task failure recorded, no model penalized
+ * (GitHub calls never touch task/model state at all — see below), but
+ * also no clean, recognized "deferred" outcome; just a crash.
+ *
+ * `checkRateLimit` hits the one GitHub endpoint documented to never
+ * consume the quota it reports on, so this costs nothing even when the
+ * installation IS throttled. `MIN_SAFE_REMAINING` leaves real headroom
+ * for one real cycle's worst case (catalog acquire+commit, office/
+ * project state read+write, a workspace download/upload, a dispatch —
+ * comfortably under 50 real calls even for a project with several
+ * changed files) rather than waiting for the quota to hit exactly 0,
+ * which would let a worker start real, stateful work it can't finish.
+ */
+const MIN_SAFE_REMAINING = Number(process.env.AI_OFFICE_REMOTE_MIN_SAFE_RATE_LIMIT ?? 50);
+
 async function main(): Promise<void> {
   process.env.AI_OFFICE_CLAUDE_ENABLED="false";
   const projectId = requireEnv("AI_OFFICE_REMOTE_PROJECT_ID");
@@ -71,6 +90,23 @@ async function main(): Promise<void> {
   const noDispatch = process.env.AI_OFFICE_REMOTE_NO_DISPATCH === "1";
 
   log(`starting cycle — project=${projectId} runnerId=${runnerId}`);
+
+  // Pre-flight, free rate-limit check — before ANY real (quota-
+  // consuming) call, including acquiring the model catalog lease. On a
+  // real throttle, this exits cleanly with no task/project/lease state
+  // ever touched: the EXISTING recovery sweep
+  // (ai-office-remote-recovery-sweep.ts, already on a GitHub Actions
+  // schedule) will notice this project's work is still eligible and
+  // dispatch it again once capacity returns — no new scheduling
+  // mechanism needed, and no risk of a repeated dispatch attempt
+  // burning more quota while still in cooldown, since this worker
+  // itself never dispatches a follow-up on this path.
+  const quota = await checkRateLimit(remoteConfig);
+  if (quota.remaining < MIN_SAFE_REMAINING) {
+    log(`GitHub API rate limit too low to safely proceed (remaining=${quota.remaining}/${quota.limit}, resets at ${new Date(quota.resetAt).toISOString()}) — deferring this entire cycle. No task, lease, or project state was touched; the existing recovery sweep will resume this project once capacity returns.`);
+    return;
+  }
+  log(`GitHub API rate limit healthy (remaining=${quota.remaining}/${quota.limit}) — proceeding.`);
 
   const [{ state: office, sha: officeSha }, { bundle, sha: bundleSha }] = await Promise.all([
     readOfficeState(remoteConfig),
@@ -85,7 +121,27 @@ async function main(): Promise<void> {
   const project=bundle.tables.projects?.[0];
   const free=project?.routingMode==="FREE_MULTI_MODEL";
   if(!free&&(project?.provider!=="simulated"||project?.aiMode!=="SIMULATED"))throw new Error("Remote worker permits only simulated or FREE_MULTI_MODEL execution");
-  const held=free?await acquireModelCatalog(remoteConfig):null;
+
+  // Real incident, Scenario B acceptance run (2026-11-29): two DIFFERENT
+  // projects' workers CAN legitimately run concurrently (the GitHub
+  // Actions `concurrency` group only serializes runs for the SAME
+  // project), so losing a real race for this single, global catalog
+  // lease is an expected, recoverable condition — not a bug, and not
+  // this worker's fault. Deferred exactly like a rate limit: nothing
+  // was ever acquired, so nothing needs releasing, and the project's
+  // own next scheduled cycle (or the recovery sweep) tries again.
+  let held: Awaited<ReturnType<typeof acquireModelCatalog>> | null = null;
+  if (free) {
+    try {
+      held = await acquireModelCatalog(remoteConfig);
+    } catch (error) {
+      if (error instanceof ModelCatalogLeasedError) {
+        log(`model catalog is currently busy (${error.message}) — deferring this cycle; a later cycle will retry.`);
+        return;
+      }
+      throw error;
+    }
+  }
   let db:DatabaseSync|undefined;
 
   const localWorkspaceRoot = mkdtempSync(join(tmpdir(), "ai-office-remote-workspace-"));
@@ -165,6 +221,27 @@ async function main(): Promise<void> {
     const gh = new GitHubClient(remoteConfig);
     await gh.dispatchWorkflow(workflowFile, { projectId, taskId: "", runId: randomUUID(), action: "continue" });
     log("follow-up run dispatched.");
+  } catch (error) {
+    // Real incident (2026-11-29): a rate limit mid-cycle (after the
+    // pre-flight check above already passed, e.g. a burst from another
+    // concurrent project sharing this same installation) used to crash
+    // exactly like any other bug — no task failure is ever recorded
+    // here (nothing in this catch touches task/model state; whatever
+    // GitHub call failed is strictly infrastructure bookkeeping, never
+    // part of executeTask()'s own AI-provider path), so there is
+    // nothing to "undo." Whatever this cycle already durably published
+    // via onRunStarted's own early write stays exactly as it is — a
+    // real task lease with a real, bounded expiry that the NEXT cycle's
+    // recoverStaleLeases() already knows how to reclaim correctly. No
+    // follow-up is dispatched from here; the recovery sweep's own
+    // pre-flight check (ai-office-remote-recovery-sweep.ts) is what
+    // resumes this project once capacity genuinely returns.
+    if (error instanceof GitHubRateLimitError) {
+      const when = error.kind === "primary" ? `resets at ${error.resetAt ? new Date(error.resetAt).toISOString() : "unknown"}` : `retry after ${error.retryAfterMs ?? "unknown"}ms`;
+      log(`GitHub API rate limit hit mid-cycle (${error.kind}, ${when}) — deferring. This is infrastructure throttling, not an application defect: no task failure or model-health penalty was recorded.`);
+      return;
+    }
+    throw error;
   } finally {
     // Persist real outcomes even if workspace/project persistence failed. CAS conflicts
     // deliberately leave the lease for inspection instead of discarding failures.
@@ -174,12 +251,27 @@ async function main(): Promise<void> {
     // entirely via this guard's old `held && db` — there is no model-
     // outcome data to persist in that case, but the lease itself still
     // needs releasing. See releaseModelCatalogLease's own docblock.
+    //
+    // The release/commit call itself is wrapped in its own try/catch:
+    // if IT also fails (e.g. the SAME rate limit that caused the
+    // original failure), that must never mask the real error this
+    // finally block is cleaning up after, and must never crash a
+    // second time on top of it. The lease is deliberately left held in
+    // that case — the same "explicit recovery review" policy
+    // acquireModelCatalog's own docblock already establishes, and the
+    // same one scripts/ai-office-remote-release-stuck-catalog-lease.ts
+    // is the authorized, auditable way to resolve.
     if (held) {
-      if (db) await commitModelCatalog(remoteConfig, held, db);
-      else await releaseModelCatalogLease(remoteConfig, held);
+      try {
+        if (db) await commitModelCatalog(remoteConfig, held, db);
+        else await releaseModelCatalogLease(remoteConfig, held);
+      } catch (releaseError) {
+        log(`WARNING — could not release the model catalog lease (left held for inspection): ${releaseError instanceof Error ? releaseError.message : String(releaseError)}`);
+      }
     }
     db?.close();
     rmSync(localWorkspaceRoot, { recursive: true, force: true, maxRetries: 3 });
+    log(`GitHub API requests this cycle: ${getGlobalGitHubRequestCount()}`);
   }
 }
 

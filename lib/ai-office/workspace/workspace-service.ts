@@ -189,7 +189,7 @@ export async function readFile(projectId: string, relativePath: string): Promise
   return fs.readFile(full, "utf8");
 }
 
-async function getFileSize(projectId: string, relativePath: string): Promise<number> {
+export async function getFileSize(projectId: string, relativePath: string): Promise<number> {
   const full = resolveSafePath(projectId, relativePath);
   const stat = await fs.stat(full);
   return stat.size;

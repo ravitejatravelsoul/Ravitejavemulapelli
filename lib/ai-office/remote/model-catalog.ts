@@ -2,7 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { GitHubClient } from "./github-client.ts";
+import { GitHubClient, GitHubContentConflictError } from "./github-client.ts";
 import type { RemoteRuntimeConfig } from "./remote-state-store.ts";
 import { getFreeEligibility } from "../providers/free/free-provider-config.ts";
 import { exportProviderTokenWindows, restoreProviderTokenWindows } from "../agents/agent-runner.ts";
@@ -121,6 +121,25 @@ export function hydrateModelCatalog(db:DatabaseSync, raw:unknown, restorePacing=
     if(restorePacing)restoreProviderTokenWindows(c.tokenWindows);
   }catch(e){db.exec("ROLLBACK");throw e;}
 }
+/**
+ * Real incident, Scenario B acceptance run (2026-11-29): two DIFFERENT
+ * projects' worker runs can legitimately execute concurrently (the
+ * GitHub Actions `concurrency` group only serializes runs for the SAME
+ * project — see ai-office-remote-worker.yml), so a real race on this
+ * single, GLOBAL catalog lease is not hypothetical. Before this, losing
+ * that race surfaced as a bare `Error` the worker had no reliable way
+ * to recognize and defer on gracefully — it just crashed. A dedicated
+ * class lets a caller distinguish "the catalog is busy right now, try
+ * again later" (expected, recoverable, not a bug) from every other
+ * unexpected failure.
+ */
+export class ModelCatalogLeasedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ModelCatalogLeasedError";
+  }
+}
+
 export async function readModelCatalog(config:RemoteRuntimeConfig){
   const file=await new GitHubClient(config).getFile(CATALOG_PATH);
   return {catalog:file?catalogSchema.parse(JSON.parse(file.content)):null,sha:file?.sha??null};
@@ -130,10 +149,23 @@ export async function acquireModelCatalog(config:RemoteRuntimeConfig){
   if(!catalog||!sha)throw new Error("Remote model catalog is not synchronized");
   // No automatic lease stealing: an interrupted worker requires explicit recovery review.
   // This fails closed rather than discarding possibly unpersisted provider failures.
-  if(catalog.lease)throw new Error("Remote routing catalog is leased; retry after worker completion or inspect interrupted lease");
+  if(catalog.lease)throw new ModelCatalogLeasedError("Remote routing catalog is leased; retry after worker completion or inspect interrupted lease");
   const lease={id:randomUUID(),expiresAt:Date.now()+20*60_000};
   const reserved={...catalog,lease};
-  const result=await new GitHubClient(config).putFile(CATALOG_PATH,JSON.stringify(reserved),{message:"chore(routing): acquire office model lease",expectedSha:sha});
+  let result:{sha:string};
+  try {
+    result=await new GitHubClient(config).putFile(CATALOG_PATH,JSON.stringify(reserved),{message:"chore(routing): acquire office model lease",expectedSha:sha});
+  } catch (error) {
+    // The narrower, real race: both readers saw `lease: null` and both
+    // tried to acquire at once. GitHub's own CAS already decided who
+    // wins (the loser's `sha` is stale) — reported the same way as the
+    // "already visibly leased" case above, since both mean the exact
+    // same thing to a caller: not this worker's turn, try again later.
+    if (error instanceof GitHubContentConflictError) {
+      throw new ModelCatalogLeasedError("Remote routing catalog acquire lost a real race with another concurrent worker — retry after that worker completes.");
+    }
+    throw error;
+  }
   return {catalog:reserved,sha:result.sha};
 }
 export async function commitModelCatalog(config:RemoteRuntimeConfig, held:Awaited<ReturnType<typeof acquireModelCatalog>>, db:DatabaseSync){
