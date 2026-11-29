@@ -141,3 +141,26 @@ export async function commitModelCatalog(config:RemoteRuntimeConfig, held:Awaite
   // Single CAS commits outcomes and releases the lease. Never retry stale outcomes.
   await new GitHubClient(config).putFile(CATALOG_PATH,JSON.stringify(updated),{message:"chore(routing): persist model outcomes and release lease",expectedSha:held.sha});
 }
+/**
+ * Real incident, Scenario B acceptance run (2026-11-29): the remote
+ * worker's own `main()` only ever called `commitModelCatalog` — the
+ * ONLY thing that releases `lease` — inside a `finally` block guarded
+ * by `if (held && db)`. `db` is assigned only after `downloadWorkspace`
+ * (and then `hydrateEphemeralDb`) both succeed; a real failure in
+ * EITHER of those (a GitHub API rate limit while listing a corrupted
+ * workspace tree, a malformed bundle, a transient network error — not
+ * hypothetical, this happened for real) throws before `db` is ever
+ * assigned, so the guard's `&& db` silently skips releasing a lease
+ * that was already successfully acquired moments earlier. The lease
+ * then sits abandoned exactly like a killed-process case, even though
+ * the worker process itself exited cleanly and its own `finally` DID
+ * run — it just had nothing valid to call `commitModelCatalog` with.
+ * This is the release path for exactly that case: no model-outcome
+ * data exists yet to persist (nothing was ever hydrated), so this
+ * writes the catalog back completely UNCHANGED except for clearing
+ * `lease` — never a guess at what changed, since nothing real did.
+ */
+export async function releaseModelCatalogLease(config:RemoteRuntimeConfig, held:Awaited<ReturnType<typeof acquireModelCatalog>>){
+  const released={...held.catalog,lease:null};
+  await new GitHubClient(config).putFile(CATALOG_PATH,JSON.stringify(released),{message:"chore(routing): release model lease after a failure before any outcome data was hydrated",expectedSha:held.sha});
+}

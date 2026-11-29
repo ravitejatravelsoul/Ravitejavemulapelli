@@ -18,7 +18,7 @@ import {
 } from "../lib/ai-office/remote/remote-state-store.ts";
 import { downloadWorkspace, uploadWorkspace } from "../lib/ai-office/remote/remote-workspace-sync.ts";
 import { GitHubClient } from "../lib/ai-office/remote/github-client.ts";
-import { acquireModelCatalog, commitModelCatalog } from "../lib/ai-office/remote/model-catalog.ts";
+import { acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease } from "../lib/ai-office/remote/model-catalog.ts";
 import { restoreProviderTokenWindows } from "../lib/ai-office/agents/agent-runner.ts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -168,7 +168,16 @@ async function main(): Promise<void> {
   } finally {
     // Persist real outcomes even if workspace/project persistence failed. CAS conflicts
     // deliberately leave the lease for inspection instead of discarding failures.
-    if(held&&db)await commitModelCatalog(remoteConfig,held,db);
+    //
+    // Real incident (2026-11-29): a failure BEFORE `db` is ever assigned
+    // (downloadWorkspace, hydration) used to skip releasing the lease
+    // entirely via this guard's old `held && db` — there is no model-
+    // outcome data to persist in that case, but the lease itself still
+    // needs releasing. See releaseModelCatalogLease's own docblock.
+    if (held) {
+      if (db) await commitModelCatalog(remoteConfig, held, db);
+      else await releaseModelCatalogLease(remoteConfig, held);
+    }
     db?.close();
     rmSync(localWorkspaceRoot, { recursive: true, force: true, maxRetries: 3 });
   }

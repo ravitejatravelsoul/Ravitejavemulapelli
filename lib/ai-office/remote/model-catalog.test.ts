@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hydrateEphemeralDb, DEFAULT_OFFICE_REMOTE_STATE } from "./remote-state-store.ts";
-import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, catalogSchema, findMissingFreeTierEligibility } from "./model-catalog.ts";
+import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility } from "./model-catalog.ts";
 import { upsertModelRegistryEntry, recordModelOutcome } from "../domain/model-registry.ts";
 import { selectFreeModel } from "../agents/free-model-router.ts";
 
@@ -41,6 +41,36 @@ test("office lease serializes workers and CAS refuses concurrent catalog edits",
     const held=await acquireModelCatalog(config);await assert.rejects(acquireModelCatalog(config),/leased/);
     sha+="concurrent";await assert.rejects(commitModelCatalog(config,held,db),/conflict/i);
     assert.ok(JSON.parse(content).lease);
+  }finally{globalThis.fetch=original;db.close();}
+});
+
+// Real incident (2026-11-29): the remote worker's own finally block
+// only ever released a held lease via commitModelCatalog, which needs
+// a real hydrated db — a failure before db ever gets assigned
+// (downloadWorkspace, hydration) left the lease abandoned forever even
+// though the worker process itself exited cleanly. releaseModelCatalogLease
+// is the release path for exactly that case: no model-outcome data
+// exists to persist, so the catalog goes back completely unchanged
+// except for clearing `lease`.
+test("releaseModelCatalogLease clears the lease without needing a hydrated db, leaving every other field untouched",async()=>{
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null);
+  upsertModelRegistryEntry(db,{provider:"groq",modelId:"test-model",displayName:"Test",capabilities:["CODING"],structuredOutput:true,contextWindow:10000});
+  let content=JSON.stringify(exportModelCatalog(db)),sha="one";
+  const original=globalThis.fetch;
+  globalThis.fetch=async(_url,init)=>{
+    if(!init?.method||init.method==="GET")return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha});
+    const body=JSON.parse(String(init.body));if(body.sha!==sha)return new Response("conflict",{status:409});
+    content=Buffer.from(body.content,"base64").toString();sha+="x";return Response.json({content:{sha}});
+  };
+  const config={token:"test",owner:"test",repo:"test",branch:"test"};
+  try{
+    const held=await acquireModelCatalog(config);
+    assert.ok(JSON.parse(content).lease,"the lease is held before release");
+    await releaseModelCatalogLease(config,held);
+    const released=JSON.parse(content);
+    assert.equal(released.lease,null,"the lease must be cleared");
+    assert.equal(released.models.length,held.catalog.models.length,"no model data is lost or altered — only lease changes");
+    assert.deepEqual(released.models[0],held.catalog.models[0],"the exact model row acquired with is the exact one released, byte for byte");
   }finally{globalThis.fetch=original;db.close();}
 });
 
