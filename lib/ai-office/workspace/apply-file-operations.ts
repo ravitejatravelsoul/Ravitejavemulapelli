@@ -2,6 +2,7 @@ import "server-only";
 import type { DatabaseSync } from "node:sqlite";
 import { writeFile, deleteFile, resolveSafePath, MAX_WORKSPACE_SIZE_BYTES, MAX_FILE_SIZE_BYTES } from "./workspace-service.ts";
 import { getOrCreateWorkspace, upsertWorkspaceFileRecord, deleteWorkspaceFileRecord, listWorkspaceFileRecords } from "../domain/workspace.ts";
+import { describeUploadViolation } from "../remote/workspace-upload-policy.ts";
 import type { FileOperationPayload } from "../providers/types.ts";
 
 /**
@@ -28,6 +29,33 @@ function assertHasContentForWrite(operations: FileOperationPayload[]): void {
   for (const op of operations) {
     if (op.action === "write" && op.content === undefined) {
       throw new FileOperationValidationError(`A "write" operation for "${op.path}" is missing its content.`);
+    }
+  }
+}
+
+/**
+ * Real incident, Scenario B acceptance run (2026-11-29): a real agent
+ * response's own `fileOperations` batch, at some point, wrote paths
+ * under `node_modules/` into a real project — `applyFileOperations` had
+ * no concept of "this path doesn't belong in a deliverable" at all, so
+ * it wrote the file for real AND recorded a real `workspace_files` row
+ * for it. A LATER, unrelated cleanup (removing the stray files from the
+ * git-tracked workspace tree) left that DB row stale — pointing at a
+ * file that no longer exists — and the next time context-budget-
+ * manager.ts's `selectAndReadFiles` tried to read it for a real AI
+ * call's context, it threw an uncaught ENOENT, crashing the entire
+ * cycle. The same denylist `workspace-upload-policy.ts` already
+ * enforces at upload time (node_modules, .git, build/cache
+ * directories, credential-shaped filenames) belongs here too — the
+ * agent's own file operations are the FIRST point such a path could
+ * ever enter a project's workspace at all, and rejecting it there is
+ * both the earliest and the most generic place to close this off.
+ */
+function assertNoPolicyViolations(operations: FileOperationPayload[]): void {
+  for (const op of operations) {
+    const violation = describeUploadViolation(op.path);
+    if (violation) {
+      throw new FileOperationValidationError(`"${op.path}" is not a valid deliverable path: ${violation}.`);
     }
   }
 }
@@ -76,7 +104,13 @@ export async function applyFileOperations(db: DatabaseSync, input: ApplyFileOper
   if (input.operations.length === 0) return { appliedPaths: [] };
 
   assertHasContentForWrite(input.operations);
+  // Path-safety (traversal, absolute paths — resolveSafePath's own
+  // WorkspacePathError) is checked first, inside validateBatch; the
+  // denylist policy check only runs for paths that are already
+  // syntactically safe, so each concern keeps its own, already-
+  // established error type rather than the two overlapping.
   validateBatch(db, input.projectId, input.operations);
+  assertNoPolicyViolations(input.operations);
 
   getOrCreateWorkspace(db, input.projectId);
 

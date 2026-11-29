@@ -160,4 +160,51 @@ describe("applyFileOperations — all-or-nothing validation", () => {
     assert.deepEqual(await listFiles(project.id), []);
     t.close();
   });
+
+  // Real incident, Scenario B acceptance run (2026-11-29): a real
+  // agent response's own fileOperations batch, at some point, wrote a
+  // path under node_modules/ into a real project — applyFileOperations
+  // had no concept of "this path doesn't belong in a deliverable" at
+  // all, so it wrote the file AND recorded a real workspace_files row
+  // for it. A LATER, unrelated cleanup of the git-tracked workspace
+  // tree left that DB row stale (pointing at a file that no longer
+  // exists), and the next real AI call's context-building step threw
+  // an uncaught ENOENT trying to read it, crashing the entire cycle.
+  test("rejects a fileOperations batch that writes a node_modules path — the whole batch, before anything is applied", async () => {
+    const t = createTestDb();
+    const project = setupProject(t);
+    await assert.rejects(
+      () =>
+        applyFileOperations(t.db, {
+          projectId: project.id,
+          taskId: "task-1",
+          roleId: "backend-developer",
+          operations: [
+            { kind: "file-operation", action: "write", path: "server.js", content: "console.log('ok');" },
+            { kind: "file-operation", action: "write", path: "node_modules/express/index.js", content: "module.exports = {};" },
+          ],
+        }),
+      FileOperationValidationError,
+    );
+    assert.deepEqual(await listFiles(project.id), [], "the whole batch must be rejected, including the individually-safe entry");
+    assert.deepEqual(listWorkspaceFileRecords(t.db, project.id), [], "no stale workspace_files row can be created for a path that's never actually written");
+    t.close();
+  });
+
+  test("rejects a fileOperations batch that writes a credential-shaped path", async () => {
+    const t = createTestDb();
+    const project = setupProject(t);
+    await assert.rejects(
+      () =>
+        applyFileOperations(t.db, {
+          projectId: project.id,
+          taskId: "task-1",
+          roleId: "backend-developer",
+          operations: [{ kind: "file-operation", action: "write", path: ".env", content: "SECRET=1" }],
+        }),
+      FileOperationValidationError,
+    );
+    assert.deepEqual(await listFiles(project.id), []);
+    t.close();
+  });
 });
