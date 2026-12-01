@@ -99,6 +99,53 @@ describe("runQABrowserVerification", () => {
     assert.match(result.targetUrl, /^http:\/\/127\.0\.0\.1:\d+\/index\.html$/);
   });
 
+  // Real incident, Scenario C acceptance run (2026-12-01): a real
+  // travel-itinerary app's "Create New Trip" button correctly toggled
+  // a `hidden` CSS class to swap from a home screen to a planner
+  // screen that already existed in the DOM from page load (an
+  // extremely common, legitimate pattern — tabs, show/hide panels,
+  // any single-page app with multiple pre-rendered views). The OLD
+  // `.textContent()`-based before/after comparison is blind to this:
+  // `.textContent()` returns every descendant's text regardless of
+  // CSS display/visibility, so hidden content "changing" to visible
+  // (with no DOM nodes added/removed/edited) never changes its output
+  // at all — reporting a correct, real button as broken. `.innerText()`
+  // reflects actual rendered visibility, exactly what a real user sees.
+  test("PASSes when a button correctly reveals ALREADY-IN-THE-DOM hidden content via a CSS class toggle, not by adding/editing any node", async () => {
+    const id = "hidden-panel-toggle-project";
+    await writeFile(
+      id,
+      "index.html",
+      [
+        "<!DOCTYPE html>",
+        '<html lang="en"><head><meta charset="UTF-8" /><title>Planner</title><style>.hidden { display: none !important; }</style></head>',
+        "<body>",
+        "<h1>Planner</h1>",
+        '<p class="description">A small test page.</p>',
+        '<div id="home"><button id="createBtn" type="button">Create New Trip</button></div>',
+        '<div id="planner" class="hidden"><span id="tripTitle"></span><button id="addItemBtn" type="button">Add Item</button></div>',
+        '<script src="script.js"></script>',
+        "</body></html>",
+      ].join("\n"),
+    );
+    await writeFile(
+      id,
+      "script.js",
+      [
+        'document.getElementById("createBtn").addEventListener("click", function () {',
+        '  document.getElementById("home").classList.add("hidden");',
+        '  document.getElementById("planner").classList.remove("hidden");',
+        '  document.getElementById("tripTitle").textContent = "My Trip";',
+        "});",
+      ].join("\n"),
+    );
+
+    const result = await runQABrowserVerification(id);
+
+    assert.equal(result.status, "PASS", JSON.stringify(result));
+    assert.ok(String(result.details.bodyTextAfter).includes("My Trip"), "the newly-revealed text must be detected as a real visible change");
+  });
+
   // Real incident, Scenario G acceptance run (2026-11-27): a generated
   // inventory app's architect-defined "Adjust Stock"/"Reports"/"Settings"
   // nav sections rendered literal "(Coming Soon)" placeholder text, and

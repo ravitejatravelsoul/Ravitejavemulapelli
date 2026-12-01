@@ -124,14 +124,14 @@ async function findUnfinishedNavDestination(page: import("playwright").Page): Pr
   for (let i = 0; i < count; i++) {
     const item = navItems.nth(i);
     if (!(await item.isVisible().catch(() => false))) continue;
-    const label = ((await item.textContent().catch(() => "")) ?? "").trim() || `nav item ${i + 1}`;
+    const label = ((await item.innerText().catch(() => "")) ?? "").trim() || `nav item ${i + 1}`;
     try {
       await item.click({ timeout: 3000 });
       await page.waitForTimeout(150);
     } catch {
       continue; // a click that fails to even register is a different, separately-caught failure mode
     }
-    const text = ((await page.locator("body").textContent().catch(() => "")) ?? "");
+    const text = ((await page.locator("body").innerText().catch(() => "")) ?? "");
     const match = PLACEHOLDER_TEXT_PATTERN.exec(text);
     if (match) return { label, matchedPhrase: match[0] };
   }
@@ -167,7 +167,7 @@ async function findReachablePrimaryButton(page: import("playwright").Page): Prom
   for (let i = 0; i < count; i++) {
     const item = navItems.nth(i);
     if (!(await item.isVisible().catch(() => false))) continue;
-    const label = ((await item.textContent().catch(() => "")) ?? "").trim() || `nav item ${i + 1}`;
+    const label = ((await item.innerText().catch(() => "")) ?? "").trim() || `nav item ${i + 1}`;
     try {
       await item.click({ timeout: 3000 });
       await page.waitForTimeout(150);
@@ -276,12 +276,28 @@ export async function runQABrowserVerification(
     if (headingCount === 0) {
       return finish("FAIL", "No heading (h1/h2) found on the page.", { consoleErrors, pageErrors });
     }
-    const headingText = ((await heading.textContent()) ?? "").trim();
+    const headingText = ((await heading.innerText()) ?? "").trim();
     if (headingText.length === 0) {
       return finish("FAIL", "The page's heading is empty.", { consoleErrors, pageErrors });
     }
 
-    let bodyTextBefore = ((await page.locator("body").textContent()) ?? "").trim();
+    // Real incident, Scenario C acceptance run (2026-12-01): a real
+    // travel-itinerary app's "Create New Trip" button correctly
+    // toggled a `hidden` CSS class to swap screens — but every text
+    // extraction in this file used to be `.textContent()`, which
+    // returns the text of EVERY descendant regardless of CSS
+    // `display:none`/`visibility:hidden`. A toggled-visibility screen
+    // whose markup already exists in the DOM from page load (an
+    // extremely common, legitimate pattern — tabs, show/hide panels,
+    // single-page apps with multiple pre-rendered views) therefore
+    // NEVER changes `.textContent()`'s output at all, even though a
+    // real user watching the real page sees it change completely.
+    // `.innerText()` is the one Playwright never used here before:
+    // it reflects actual CSS-rendered visibility, exactly what a real
+    // user perceives, closing this blind spot everywhere this module
+    // reads page text (nav-item labels, placeholder-stub detection,
+    // heading/button text, and the before/after comparison itself).
+    let bodyTextBefore = ((await page.locator("body").innerText()) ?? "").trim();
     const descriptionLength = bodyTextBefore.replace(headingText, "").trim().length;
     if (descriptionLength < 5) {
       return finish("FAIL", "No description-like text found alongside the heading.", { consoleErrors, pageErrors, bodyTextBefore });
@@ -311,7 +327,7 @@ export async function runQABrowserVerification(
     // navigated at all, regardless of whether the button itself does
     // anything real.
     if (reachable?.navigatedViaLabel) {
-      bodyTextBefore = ((await page.locator("body").textContent()) ?? "").trim();
+      bodyTextBefore = ((await page.locator("body").innerText()) ?? "").trim();
     }
 
     // Exercise input-driven controls from a non-empty, genuinely
@@ -358,12 +374,12 @@ export async function runQABrowserVerification(
     }
     if (filledAny) {
       await page.waitForTimeout(200);
-      bodyTextBefore = ((await page.locator("body").textContent()) ?? "").trim();
+      bodyTextBefore = ((await page.locator("body").innerText()) ?? "").trim();
     }
 
     await button.click({ timeout: 5000 });
     await page.waitForTimeout(200);
-    const bodyTextAfter = ((await page.locator("body").textContent()) ?? "").trim();
+    const bodyTextAfter = ((await page.locator("body").innerText()) ?? "").trim();
 
     if (bodyTextAfter === bodyTextBefore) {
       return finish("FAIL", "Clicking the button did not change any visible text on the page.", {
@@ -405,7 +421,7 @@ export async function runQABrowserVerification(
       headingText,
       bodyTextBefore,
       bodyTextAfter,
-      buttonText: await button.textContent(),
+      buttonText: await button.innerText(),
     });
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error);
