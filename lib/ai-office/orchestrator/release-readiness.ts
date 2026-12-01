@@ -53,7 +53,7 @@ function latestPassedCriterionKeys(db: DatabaseSync, projectId: string): Set<str
   return passed;
 }
 
-export function checkReleaseReadiness(db: DatabaseSync, projectId: string): ReleaseReadinessResult {
+export function checkAcceptanceCriteriaReadiness(db: DatabaseSync, projectId: string): ReleaseReadinessResult {
   const required = listRequiredAcceptanceCriteria(db, projectId);
   if (required.length === 0) return { satisfied: true, unmetCriteria: [] };
 

@@ -38,7 +38,8 @@ import {
   listApprovalsForProject,
 } from "../domain/project-outputs.ts";
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
-import { recordAcceptanceCriterion } from "../domain/acceptance-criteria.ts";
+import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria } from "../domain/acceptance-criteria.ts";
+import { checkAcceptanceCriteriaReadiness } from "../orchestrator/release-readiness.ts";
 import { recordAiUsage } from "../domain/budget.ts";
 import { refreshProjectMemory } from "../domain/project-memory.ts";
 import { buildTaskContext } from "./context-builder.ts";
@@ -2135,10 +2136,60 @@ export async function executeTask(
   if (freeRoutingDecisionId) {
     db.prepare("UPDATE model_routing_decisions SET result = ? WHERE id = ?").run(result.status === "SUCCEEDED" ? "SUCCEEDED" : "FAILED", freeRoutingDecisionId);
   }
-  if (result.status === "SUCCEEDED") {
-    return finishSuccess(db, { project, role, task, attempt, agentRun, output: result.output });
+
+  // Fix incomplete acceptance/release gates (2026-12-01) — a trust-but-
+  // verify backstop for qa-agent's OWN prompt instruction (structured-
+  // output-contract.ts) to report a real "failure" when a REQUIRED
+  // acceptance criterion doesn't hold: if QA nonetheless reports
+  // SUCCEEDED without real passing evidence for every required
+  // criterion (a missed instruction, not a hallucinated one — the
+  // difference doesn't matter to the project), this converts the result
+  // into the exact same FAILED path a genuine self-reported failure
+  // already takes, with a concrete, honest reason naming exactly which
+  // criteria were never verified. Never fires for any other role, and
+  // never fires when the project has no required criteria recorded
+  // (an older project, or product-owner never ran this prompt version).
+  const effectiveOutput =
+    role.id === "qa-agent" && result.status === "SUCCEEDED"
+      ? applyRequiredCriteriaBackstop(db, project.id, result.output)
+      : result.output;
+  const effectiveStatus = effectiveOutput.failure ? "FAILED" : result.status;
+
+  if (effectiveStatus === "SUCCEEDED") {
+    return finishSuccess(db, { project, role, task, attempt, agentRun, output: effectiveOutput });
   }
-  return finishFailure(db, { project, role, task, attempt, agentRun, output: result.output });
+  return finishFailure(db, { project, role, task, attempt, agentRun, output: effectiveOutput });
+}
+
+/** See the call site's docblock. Returns `output` unchanged when every required criterion already has real PASS evidence (or there are none recorded) — only ever adds a `failure` field, never removes or edits anything else the model returned. */
+function applyRequiredCriteriaBackstop(
+  db: DatabaseSync,
+  projectId: string,
+  output: import("../providers/types.ts").StructuredAgentOutput,
+): import("../providers/types.ts").StructuredAgentOutput {
+  if (output.failure) return output;
+  const required = listRequiredAcceptanceCriteria(db, projectId);
+  if (required.length === 0) return output;
+  const passedKeys = new Set(
+    (output.testResults ?? [])
+      .filter((t) => t.status === "PASS")
+      .map((t) => (t.details as { criterionKey?: unknown } | undefined)?.criterionKey)
+      .filter((k): k is string => typeof k === "string"),
+  );
+  const unverified = required.filter((c) => !passedKeys.has(c.criterionKey));
+  if (unverified.length === 0) return output;
+  // Deliberately NOT prefixed "Operational:" — this is a genuine,
+  // semantic review-found defect (a required feature that isn't
+  // verified as working), not an infrastructure/protocol failure, so it
+  // must walk back and reopen the responsible developer task exactly
+  // like any other QA-found defect (see isOperationalFailureReason's
+  // docblock and finishFailure's isReview branch).
+  return {
+    ...output,
+    failure: {
+      reason: `qa-agent reported success but did not record passing evidence for every REQUIRED acceptance criterion: ${unverified.map((c) => `"${c.criterionKey}" (${c.description})`).join("; ")}.`,
+    },
+  };
 }
 
 function finishSuccess(
@@ -2487,7 +2538,22 @@ function advanceProjectStatus(db: DatabaseSync, projectId: string): void {
     .get(projectId) as unknown as { status: string } | undefined;
   const qaPassed = latestTest?.status === "PASS";
 
-  if (qaPassed) {
+  // Second, independent layer (the first is the qa-agent-level backstop
+  // above `finishSuccess`/`finishFailure`'s dispatch) — re-checks the
+  // CURRENT required-criteria set against CURRENT evidence, so a later
+  // change to what's required (e.g. a re-run product-owner task) can
+  // never be silently skipped just because an EARLIER qa-agent success
+  // already covered an older, smaller set.
+  const readiness = checkAcceptanceCriteriaReadiness(db, projectId);
+
+  if (qaPassed && readiness.satisfied) {
     updateProjectStatus(db, projectId, "READY_FOR_REVIEW");
+  } else if (qaPassed && !readiness.satisfied) {
+    recordEvent(db, {
+      projectId,
+      type: "project.release_readiness_blocked",
+      actor: "system",
+      payload: { unmetCriteria: readiness.unmetCriteria.map((c) => ({ key: c.criterionKey, description: c.description })) },
+    });
   }
 }
