@@ -685,9 +685,59 @@ test(
         path: join(evidence, "verified-delivery-complete.png"),
       });
       await page.keyboard.press("Escape");
+      // world-experience.tsx's own document-level Escape handler calls
+      // `document.exitPointerLock()` when pointer lock is active (the
+      // 3D view engages it on "Enter Office" for mouselook). Exiting
+      // pointer lock is an async browser operation; clicking immediately
+      // afterward, with no wait for it to actually finish, raced a real
+      // click against that in-flight exit on this suite's own machine
+      // and the click's effect (the voice toggle) was lost. Waiting for
+      // `document.pointerLockElement` to settle to null is not an
+      // arbitrary sleep — it's the exact, real condition this handler's
+      // own exit call is changing; the `catch` makes it a no-op on any
+      // run where pointer lock was never engaged in the first place.
+      await page
+        .waitForFunction(() => document.pointerLockElement === null, { timeout: 5000 })
+        .catch(() => {});
+      console.error(
+        "DIAG before click:",
+        JSON.stringify(
+          await page.evaluate(() => ({
+            url: location.pathname,
+            pointerLocked: !!document.pointerLockElement,
+            voiceButtons: Array.from(document.querySelectorAll("button"))
+              .filter((b) => b.textContent?.includes("VOICE"))
+              .map((b) => ({
+                text: b.textContent,
+                visible: b.offsetParent !== null,
+                rect: b.getBoundingClientRect().toJSON(),
+                disabled: b.disabled,
+              })),
+            localStorageVoice: localStorage.getItem("ai-office-local-voice"),
+          })),
+        ),
+      );
       await page
         .getByRole("button", { name: "VOICE: ON", exact: true })
         .click({ force: true });
+      console.error(
+        "DIAG after click:",
+        JSON.stringify(
+          await page.evaluate(() => ({
+            url: location.pathname,
+            pointerLocked: !!document.pointerLockElement,
+            voiceButtons: Array.from(document.querySelectorAll("button"))
+              .filter((b) => b.textContent?.includes("VOICE"))
+              .map((b) => ({
+                text: b.textContent,
+                visible: b.offsetParent !== null,
+                rect: b.getBoundingClientRect().toJSON(),
+                disabled: b.disabled,
+              })),
+            localStorageVoice: localStorage.getItem("ai-office-local-voice"),
+          })),
+        ),
+      );
       assert.equal(
         await page.evaluate(() =>
           localStorage.getItem("ai-office-local-voice"),

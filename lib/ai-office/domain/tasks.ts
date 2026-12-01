@@ -38,6 +38,10 @@ export interface TaskRow {
    * check.
    */
   retryBaselineAttemptCount: number | null;
+  /** Token-aware decomposition (2026-12-01): JSON array of this task's work-package child task IDs, set once (never mutated) when this task was split instead of dispatched. NULL for every task that was never decomposed. See `task-decomposition.ts`. */
+  decomposedIntoTaskIds: string | null;
+  /** Set only on a work-package child task created by decomposition — JSON `{ originalTaskId, index, count }` (1-based `index`). NULL for every ordinary task. */
+  workPackage: string | null;
 }
 
 export interface TaskDependencyRow {
@@ -140,6 +144,59 @@ export function insertTaskDependencyRow(db: DatabaseSync, input: { id: string; t
     input.dependsOnTaskId,
     Date.now(),
   );
+}
+
+/**
+ * Token-aware decomposition's own task-creation primitive — mirrors
+ * `createTaskWithDependencies` (task + its dependency edges, one
+ * transaction) but also stamps `workPackage` so a work-package child is
+ * always distinguishable from an ordinary task, and marks the ORIGINAL
+ * (now-superseded) task's `decomposedIntoTaskIds` in the SAME
+ * transaction — the two must never be visible independently, or a
+ * crash between them could leave a work package with no record of what
+ * decomposed it, or an "decomposed" task whose children don't exist.
+ */
+export function createWorkPackageTask(
+  db: DatabaseSync,
+  input: {
+    projectId: string;
+    roleId: string;
+    title: string;
+    dependsOnTaskIds: string[];
+    originalTaskId: string;
+    index: number;
+    count: number;
+  },
+): TaskRow {
+  const now = Date.now();
+  const taskId = randomUUID();
+  db.prepare(
+    `INSERT INTO tasks (id, projectId, roleId, title, status, attemptCount, leaseOwnerId, leaseExpiresAt, createdAt, updatedAt, workPackage)
+     VALUES (?, ?, ?, ?, 'PENDING', 0, NULL, NULL, ?, ?, ?)`,
+  ).run(
+    taskId,
+    input.projectId,
+    input.roleId,
+    input.title,
+    now,
+    now,
+    JSON.stringify({ originalTaskId: input.originalTaskId, index: input.index, count: input.count }),
+  );
+  for (const dependsOnTaskId of input.dependsOnTaskIds) {
+    db.prepare(`INSERT INTO task_dependencies (id, taskId, dependsOnTaskId, createdAt) VALUES (?, ?, ?, ?)`).run(randomUUID(), taskId, dependsOnTaskId, now);
+  }
+  return getTask(db, taskId) as unknown as TaskRow;
+}
+
+/** Rewires every task that currently depends on `fromTaskId` to depend on `toTaskId` instead — used when decomposition replaces an original task with its last work package, so a downstream role (e.g. qa-agent) waits for the REAL last increment, never the superseded original. */
+export function rewireTaskDependents(db: DatabaseSync, fromTaskId: string, toTaskId: string): void {
+  db.prepare(`UPDATE task_dependencies SET dependsOnTaskId = ? WHERE dependsOnTaskId = ?`).run(toTaskId, fromTaskId);
+}
+
+/** Marks the original task as superseded by its decomposition — `decomposedIntoTaskIds` is set exactly once, at decomposition time, and never mutated afterward (full audit trail, same convention as every other historical record in this schema). */
+export function markTaskDecomposed(db: DatabaseSync, taskId: string, workPackageTaskIds: string[]): TaskRow {
+  db.prepare(`UPDATE tasks SET decomposedIntoTaskIds = ?, status = 'DONE', updatedAt = ? WHERE id = ?`).run(JSON.stringify(workPackageTaskIds), Date.now(), taskId);
+  return getTask(db, taskId) as unknown as TaskRow;
 }
 
 export function getTask(db: DatabaseSync, id: string): TaskRow | undefined {

@@ -2,7 +2,17 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 const STALE_LOCK_MS = 3 * 60_000;
-const ACQUIRE_TIMEOUT_MS = 90_000;
+// Real incident (2026-12-01): this was originally 90_000 — SHORTER than
+// STALE_LOCK_MS — so a lock legitimately held by a slow-but-alive real
+// `next build` (which this suite has genuinely seen take well over 90s
+// under real concurrent Playwright/browser load) made every OTHER
+// waiter give up and fail before staleness-based reclaim could ever
+// even apply. A waiter must always be willing to wait at least past the
+// point staleness kicks in — otherwise a merely-slow holder looks
+// indistinguishable from a truly stuck one. Comfortably longer than
+// STALE_LOCK_MS, so a genuinely wedged lock still gets reclaimed well
+// within this budget instead of every waiter failing first.
+const ACQUIRE_TIMEOUT_MS = 6 * 60_000;
 
 // Computed per call from the live `process.cwd()`, not once at module load
 // — every real caller always runs from the repo root so this makes no

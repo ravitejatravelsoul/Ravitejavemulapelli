@@ -50,6 +50,22 @@ const testResultSchema = z.object({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 const eventSchema = z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) });
+/**
+ * Explicit, individually-checkable deliverables (2026-12-01's "fix
+ * incomplete acceptance and release gates") — additive and optional so
+ * every existing/historical result (and every role that has no reason
+ * to emit one, i.e. everyone except product-owner) is unaffected.
+ * `key` is a short, stable slug (e.g. "transaction-edit") the SAME
+ * criterion keeps across a project's whole lifetime — QA's own
+ * testResults reference it (see `details.criterionKey` in this same
+ * file's QA prompt section) so release readiness can join the two back
+ * together. See domain/acceptance-criteria.ts.
+ */
+const acceptanceCriterionSchema = z.object({
+  key: z.string().min(1).max(60),
+  description: z.string().min(1),
+  category: z.enum(["required", "inferred", "optional", "deferred"]),
+});
 /** Mirrors `FileOperationPayload` (providers/types.ts) exactly — the model may only request "write"/"delete" against a relative path; real path/size safety is enforced later, at materialization time (lib/ai-office/workspace/apply-file-operations.ts), never trusted from this schema alone. */
 const fileOperationSchema = z.object({
   kind: z.literal("file-operation"),
@@ -66,6 +82,7 @@ export const structuredOutputSchema = z.object({
   events: z.array(eventSchema).default([]),
   fileOperations: z.array(fileOperationSchema).default([]),
   recommendedNextActions: z.array(z.string()).default([]),
+  acceptanceCriteria: z.array(acceptanceCriterionSchema).default([]),
   failure: z.object({ reason: z.string() }).optional(),
 });
 
@@ -133,6 +150,9 @@ function buildPromptSections(input: AgentTaskInput) {
   const { task } = input;
   const artifacts = task.relevantArtifacts.map((a) => `- [${a.type}] ${["requirements", "architecture", "ux-spec"].includes(a.type) ? a.content : a.content.slice(0, 600)}`).join("\n") || "(none)";
   const decisions = task.relevantDecisions.map((d) => `- [${d.type}] ${d.summary}`).join("\n") || "(none)";
+  const acceptanceCriteria = (task.acceptanceCriteria ?? []).length > 0
+    ? (task.acceptanceCriteria ?? []).map((c) => `- [${c.category}] (${c.key}) ${c.description}`).join("\n")
+    : "(none recorded yet)";
   const relevantFiles = task.relevantFiles ?? [];
   const files = relevantFiles.map((f) => `--- ${f.path} ---\n${f.content}`).join("\n\n");
   const expectedArtifactType = EXPECTED_ARTIFACT_TYPE[input.role];
@@ -164,6 +184,9 @@ function buildPromptSections(input: AgentTaskInput) {
     "Relevant prior decisions:",
     decisions,
     "",
+    "===== EXPLICIT ACCEPTANCE CRITERIA (machine-checked — every REQUIRED item below must be real and working, not merely described) =====",
+    acceptanceCriteria,
+    "",
   ];
 
   // The corrective-attempt section above already includes the full, real
@@ -177,7 +200,7 @@ function buildPromptSections(input: AgentTaskInput) {
 
   const responseFormat = [
     "Respond with ONLY a single JSON object (no prose, no markdown fences) matching exactly this shape:",
-    `{"summary": string, "artifacts": [{"kind":"artifact","artifactType": string,"content": string}], "decisions": [{"kind":"decision","type":"decision"|"assumption","summary": string}], "testResults": [], "events": [], "fileOperations": [], "recommendedNextActions": [string]}`,
+    `{"summary": string, "artifacts": [{"kind":"artifact","artifactType": string,"content": string}], "decisions": [{"kind":"decision","type":"decision"|"assumption","summary": string}], "testResults": [], "events": [], "fileOperations": [], "recommendedNextActions": [string], "acceptanceCriteria": [{"key": string, "description": string, "category": "required"|"inferred"|"optional"|"deferred"}]}`,
     expectedArtifactType
       ? `Every artifact you produce must use exactly "artifactType": "${expectedArtifactType}" — no other value is valid for this role.`
       : "",
@@ -204,6 +227,19 @@ function buildPromptSections(input: AgentTaskInput) {
       : "",
     input.role === "security-reviewer"
       ? 'Specifically check whether any login/password/authentication feature is real. A real one verifies credentials on a server the user cannot directly inspect or alter, using a securely-hashed comparison. If password verification happens only in client-side JavaScript (e.g. comparing against a hash stored in localStorage, a cookie, or any value embedded in the page or script) with no server-side check, this is not real authentication regardless of what it is named or how it is hashed — do not accept "it is hashed" as sufficient if the comparison itself happens in the browser. Treat this exactly like any other real, unresolved security defect you would find: return a top-level "failure": {"reason": string} describing the exact fake-auth pattern found and where, not merely a mention inside your security-report artifact\'s prose — only a real failure result sends this back to the developer and blocks release; a finding left only as descriptive text in an artifact changes nothing.'
+      : "",
+    // Fix incomplete acceptance/release gates (2026-12-01) — real
+    // incident: Scenario B's expense tracker and Scenario C's travel
+    // planner both reached READY_FOR_REVIEW with real, named-missing
+    // functionality (no edit endpoint/validation; a single hardcoded
+    // trip/day, no budget management) because QA's own checks only ever
+    // verified page-load/click/console-error structure, never whether
+    // every feature the idea actually committed to was genuinely built.
+    input.role === "product-owner"
+      ? 'In "acceptanceCriteria", list the product\'s real, discrete deliverables as individually-checkable items — never one vague summary item. For an idea describing multiple records/entities (e.g. "trips," "transactions," "tasks"), explicitly require create, edit/update, delete, and listing/filtering as SEPARATE items, not implied by a single "manage X" item — a product that can only create and never edit/delete is a common, real incomplete-implementation pattern this must catch. Category guide: "required" — the idea states or clearly implies it (e.g. "track expenses" requires add/edit/delete transactions and accurate totals; "plan a trip" requires multiple trips, multiple days, and editable destinations/dates, not one hardcoded example). "inferred" — a reasonable detail needed to make a required item genuinely usable that the idea did not spell out (e.g. input validation on numeric fields). "optional" — a nice-to-have the idea neither states nor implies is mandatory. "deferred" — something you are deliberately choosing to exclude from this delivery and saying so explicitly, never silently. Every "required" item must be real and independently verifiable by someone who did not write the code — not satisfiable by a single hardcoded example record.'
+      : "",
+    input.role === "qa-agent"
+      ? 'For EVERY "required"-category item under "EXPLICIT ACCEPTANCE CRITERIA" above, actually exercise it in the real running application (create a SECOND independent record where the criterion implies more than one can exist — e.g. a second trip, a second transaction — never verify multi-record behavior against only the one example that might already be on screen) and record one "testResults" entry per criterion with "details": {"criterionKey": "<the exact key>"} and "status" "PASS" only if you genuinely observed the real behavior working, "FAIL" with a specific, concrete reason otherwise (what you tried, what happened instead). Do not report "PASS" for a criterion you did not actually exercise. A project with ANY required criterion you could not verify as working is not ready for release — return a top-level "failure" describing exactly which criterion(s) failed and why; do not let a passing structural smoke test substitute for this.'
       : "",
     'If you cannot complete the task, instead include a top-level "failure": {"reason": string} field.',
   ];

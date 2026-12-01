@@ -70,6 +70,16 @@ export interface TaskContext {
    * and that this is a patch, not a redesign.
    */
   remediationContext?: RemediationContext;
+  /**
+   * The project's own explicit, machine-checkable deliverable list
+   * (domain/acceptance-criteria.ts) — unconditional, like
+   * `authoritativeUserRequest`: every role benefits from seeing exactly
+   * what's REQUIRED vs INFERRED/OPTIONAL/DEFERRED, not only development
+   * and QA roles. Empty for a project created before this existed, or
+   * before product-owner's task has run — never assumed non-empty.
+   */
+  /** Optional — omitted by every construction site that predates this field (most test fixtures, benchmark scenarios, remediation/semantic-repair call sites); always read as `task.acceptanceCriteria ?? []`. Only `context-builder.ts`'s real `buildTaskContext` ever populates it from real data. */
+  acceptanceCriteria?: Array<{ key: string; description: string; category: "required" | "inferred" | "optional" | "deferred" }>;
 }
 
 export interface RemediationContext {
@@ -182,6 +192,13 @@ export interface FileOperationPayload {
 }
 
 /** Provider-neutral structured result — every field is optional/empty-array by default so a minimal adapter response is still valid. */
+/** See structured-output-contract.ts's `acceptanceCriterionSchema` docblock. */
+export interface AcceptanceCriterionPayload {
+  key: string;
+  description: string;
+  category: "required" | "inferred" | "optional" | "deferred";
+}
+
 export interface StructuredAgentOutput {
   summary: string;
   artifacts: ArtifactPayload[];
@@ -190,6 +207,8 @@ export interface StructuredAgentOutput {
   events: EventPayload[];
   fileOperations: FileOperationPayload[];
   recommendedNextActions: string[];
+  /** Optional — only product-owner is expected to emit real entries (see structured-output-contract.ts); every other producer, including every existing test fixture written before this field existed, may omit it entirely. Always read as `output.acceptanceCriteria ?? []`. */
+  acceptanceCriteria?: AcceptanceCriterionPayload[];
   /** Present only when status is "FAILED". */
   failure?: {
     reason: string;

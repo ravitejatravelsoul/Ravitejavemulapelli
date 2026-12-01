@@ -191,6 +191,10 @@ export function listTestResultsForTask(db: DatabaseSync, taskId: string): TestRe
   return db.prepare("SELECT * FROM test_results WHERE taskId = ? ORDER BY createdAt").all(taskId) as unknown as TestResultRow[];
 }
 
+export function listTestResultsForProject(db: DatabaseSync, projectId: string): TestResultRow[] {
+  return db.prepare("SELECT * FROM test_results WHERE projectId = ? ORDER BY createdAt").all(projectId) as unknown as TestResultRow[];
+}
+
 // ---- failures -------------------------------------------------------------
 
 export function recordFailure(

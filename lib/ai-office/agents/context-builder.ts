@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AgentRoleRow } from "../domain/agent-roles.ts";
 import type { TaskRow } from "../domain/tasks.ts";
 import { listArtifactsForProject, listDecisionsForProject, listUnresolvedFailures } from "../domain/project-outputs.ts";
+import { listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { getProjectMemory } from "../domain/project-memory.ts";
 import { getProject, getProjectIdea } from "../domain/projects.ts";
 import type { TaskContext, RemediationContext } from "../providers/types.ts";
@@ -176,6 +177,11 @@ export async function buildTaskContext(
   const idea = getProjectIdea(db, task.projectId);
   const project = getProject(db, task.projectId);
   const remediationContext = await buildRemediationContext(db, task, role, options.attemptNumber ?? 1);
+  const acceptanceCriteria = listAcceptanceCriteriaForProject(db, task.projectId).map((c) => ({
+    key: c.criterionKey,
+    description: c.description,
+    category: c.category,
+  }));
 
   return {
     projectId: task.projectId,
@@ -189,6 +195,7 @@ export async function buildTaskContext(
     relevantArtifacts,
     relevantDecisions,
     relevantFiles,
+    acceptanceCriteria,
     scenario: options.scenario ?? defaultScenarioForAttempt(options.attemptNumber),
   };
 }

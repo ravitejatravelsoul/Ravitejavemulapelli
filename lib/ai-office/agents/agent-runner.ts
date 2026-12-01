@@ -38,6 +38,7 @@ import {
   listApprovalsForProject,
 } from "../domain/project-outputs.ts";
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
+import { recordAcceptanceCriterion } from "../domain/acceptance-criteria.ts";
 import { recordAiUsage } from "../domain/budget.ts";
 import { refreshProjectMemory } from "../domain/project-memory.ts";
 import { buildTaskContext } from "./context-builder.ts";
@@ -2184,6 +2185,15 @@ function finishSuccess(
         summary: decision.summary,
         rationale: decision.rationale,
         madeBy: role.id,
+      });
+    }
+    for (const criterion of output.acceptanceCriteria ?? []) {
+      recordAcceptanceCriterion(db, {
+        projectId: project.id,
+        taskId: task.id,
+        criterionKey: criterion.key,
+        description: criterion.description,
+        category: criterion.category,
       });
     }
     for (const testResult of output.testResults) {
