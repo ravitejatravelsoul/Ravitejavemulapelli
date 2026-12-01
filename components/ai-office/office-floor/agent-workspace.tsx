@@ -445,7 +445,17 @@ export function AgentWorkspace({
       ref={workspaceRef}
       role="region"
       aria-label={`${detail.roleName} workspace`}
-      className="animate-workspace-enter fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[#0a0812] md:static md:z-auto md:mt-4 md:overflow-visible md:rounded-[2rem] md:border md:border-white/10 md:shadow-[0_30px_70px_-30px_rgba(0,0,0,0.6)] md:scroll-mt-4"
+      // z-[120] on mobile, not z-50: office-sidebar-nav.tsx's own sticky
+      // mobile top bar sits at z-[110] (raised there to clear the 3D
+      // Headquarters canvas at z-100 — see that file's comment). At z-50
+      // this full-screen mobile overlay sat BELOW that bar, so the bar's
+      // own subtree intercepted every click meant for this workspace's
+      // own "Close agent workspace" button underneath it — real incident,
+      // found in browser E2E regression (a real Playwright click on the
+      // Close button timed out, blocked by the mobile nav bar's subtree).
+      // `md:z-auto` is unchanged, so desktop's static, non-overlay layout
+      // is unaffected.
+      className="animate-workspace-enter fixed inset-0 z-[120] flex flex-col overflow-y-auto bg-[#0a0812] md:static md:z-auto md:mt-4 md:overflow-visible md:rounded-[2rem] md:border md:border-white/10 md:shadow-[0_30px_70px_-30px_rgba(0,0,0,0.6)] md:scroll-mt-4"
     >
       <div className="relative shrink-0 overflow-hidden md:rounded-t-[2rem]" style={{ height: 200 }}>
         <div className="absolute inset-0" style={bannerStyle} aria-hidden="true" />
