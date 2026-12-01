@@ -232,6 +232,38 @@ describe("runBackendVerification", () => {
 
     assert.equal(result.status, "PASS", JSON.stringify(result));
   });
+
+  /**
+   * Scenario E fault-injection pass (2026-12-01): a real "npm install"
+   * dependency-resolution failure — not a mock. A bare `file:` dependency
+   * pointing at a nonexistent path turned out NOT to reliably fail (npm
+   * just symlinks lazily without checking the target exists at install
+   * time — confirmed directly against the real npm on this host). A
+   * `git+file://` dependency pointing at a nonexistent local path does
+   * fail deterministically and offline (git itself immediately reports
+   * "does not appear to be a git repository", no real network access
+   * needed), the same real failure shape as a generated project
+   * depending on a typo'd/unpublished/deleted git-hosted package.
+   */
+  test("a real npm install dependency-resolution failure is reported as FAIL with the real exit code, not a hang or a false PASS", async () => {
+    const id = "npm-install-failure-project";
+    await writeFile(
+      id,
+      "package.json",
+      JSON.stringify({
+        name: id,
+        version: "1.0.0",
+        scripts: { start: "node server.js" },
+        dependencies: { "bogus-git-dep": "git+file:///this/path/does/not/exist/repo.git" },
+      }),
+    );
+    await writeFile(id, "server.js", WORKING_SERVER_JS);
+
+    const result = await runBackendVerification(id, { healthPath: "/health" });
+
+    assert.equal(result.status, "FAIL");
+    assert.match(result.summary, /npm install.*failed/i);
+  });
 });
 
 // Real incident, Scenario B acceptance run (2026-11-27): a real
