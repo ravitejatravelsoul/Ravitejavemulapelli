@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
+import { withTsConfigGuard } from "./tsconfig-guard.ts";
 
 /**
  * Reimplemented rather than imported — see office-navigation.e2e.ts's
@@ -132,9 +133,13 @@ before(async () => {
   // start`), so isAiOfficeOperationalModeEnabled() must default to false.
   delete sharedEnv.AI_OFFICE_OPERATIONAL_MODE;
 
-  const build = spawnSync(process.execPath, [nextBin, "build"], { cwd: process.cwd(), env: sharedEnv, stdio: "ignore" });
+  const guardedBuild = await withTsConfigGuard(() => spawnSync(process.execPath, [nextBin, "build"], { cwd: process.cwd(), env: sharedEnv, stdio: "ignore" }));
+  const build = guardedBuild.value;
   if (build.status !== 0) {
     throw new Error(`next build failed for the limited-production e2e suite (exit code ${build.status}).`);
+  }
+  if (guardedBuild.restored) {
+    throw new Error("tsconfig.json was corrupted by this build despite the guard lock");
   }
 
   // Only the *runtime* (next start) gets Playwright blocked, not the

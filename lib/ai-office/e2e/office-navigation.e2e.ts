@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser } from "playwright";
+import { withTsConfigGuard } from "./tsconfig-guard.ts";
 
 /**
  * Deliberately reimplemented here rather than importing
@@ -115,9 +116,13 @@ before(async () => {
   // to catch, just from Next's dev tooling instead of this app's code).
   // `next start` has no HMR, no dev-server singleton lock, and is a more
   // faithful stand-in for what an owner's browser actually experiences.
-  const build = spawnSync(process.execPath, [nextBin, "build"], { cwd: process.cwd(), env: sharedEnv, stdio: "ignore" });
+  const guardedBuild = await withTsConfigGuard(() => spawnSync(process.execPath, [nextBin, "build"], { cwd: process.cwd(), env: sharedEnv, stdio: "ignore" }));
+  const build = guardedBuild.value;
   if (build.status !== 0) {
     throw new Error(`next build failed for the e2e suite (exit code ${build.status}) — see the isolated .next-e2e build output for details.`);
+  }
+  if (guardedBuild.restored) {
+    throw new Error("tsconfig.json was corrupted by this build despite the guard lock");
   }
 
   server = spawn(process.execPath, [nextBin, "start", "--port", String(PORT)], {

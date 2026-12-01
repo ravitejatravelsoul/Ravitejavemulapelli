@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname, basename } from "node:path";
 import { randomBytes, scryptSync } from "node:crypto";
 import { chromium } from "playwright";
+import { withTsConfigGuard } from "./tsconfig-guard.ts";
 /** No runner, project fixtures, model credentials or domain mutations. Browser input only. */
 test(
   "3D prototype: authenticated exploration, collisions, demo, interaction and cleanup",
@@ -35,13 +36,13 @@ test(
       OFFICE_SESSION_SECRET: randomBytes(32).toString("hex"),
     };
     const next = resolve("node_modules/next/dist/bin/next");
-    if (process.env.AI_OFFICE_WORLD_SKIP_BUILD !== "true")
-      assert.equal(
-        spawnSync(process.execPath, [next, "build"], { env, stdio: "ignore" })
-          .status,
-        0,
-        "production build",
+    if (process.env.AI_OFFICE_WORLD_SKIP_BUILD !== "true") {
+      const guarded = await withTsConfigGuard(() =>
+        spawnSync(process.execPath, [next, "build"], { env, stdio: "ignore" }),
       );
+      assert.equal(guarded.value.status, 0, "production build");
+      assert.equal(guarded.restored, false, "tsconfig.json was corrupted by this build despite the guard lock");
+    }
     const server = spawn(
       process.execPath,
       [next, "start", "--hostname", "127.0.0.1", "--port", String(port)],

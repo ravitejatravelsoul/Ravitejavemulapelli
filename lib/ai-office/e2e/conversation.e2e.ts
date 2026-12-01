@@ -11,13 +11,14 @@ import {runMigrations} from '../db/migrate.ts';
 import {seedAll} from '../db/seed.ts';
 import {getOwner} from '../domain/users.ts';
 import {createProjectWithIdea} from '../domain/projects.ts';
+import {withTsConfigGuard} from './tsconfig-guard.ts';
 
 test('conversation: authenticated Headquarters text/voice parity, confirmation and fallback',{timeout:240000},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'office-conversation-e2e-'));const password=randomBytes(16).toString('hex'),salt=randomBytes(16).toString('hex');
  const env={...process.env,AI_OFFICE_E2E_DIST_DIR:process.env.AI_OFFICE_CONVERSATION_SKIP_BUILD==='true'?'.next-e2e-hq':'.next-e2e-conversation',AI_OFFICE_DB_PATH:join(dir,'office.db'),AI_OFFICE_EXECUTION_MODE:'local',AI_OFFICE_OPERATIONAL_MODE:'enabled',AI_OFFICE_CLAUDE_ENABLED:'false',ANTHROPIC_API_KEY:'',GROQ_API_KEY:'',OPENROUTER_API_KEY:'',GEMINI_API_KEY:'',OFFICE_OWNER_EMAIL:'conversation-test@example.test',OFFICE_OWNER_PASSWORD_HASH:salt+':'+scryptSync(password,salt,64).toString('hex'),OFFICE_SESSION_SECRET:randomBytes(32).toString('hex')};
  const before={...process.env};Object.assign(process.env,env);const db=openDatabase(env.AI_OFFICE_DB_PATH);runMigrations(db);seedAll(db);const p=createProjectWithIdea(db,{ownerId:getOwner(db)!.id,title:'Conversation fixture',rawIdeaText:'Deterministic test fixture. No model or runner.'}).project;Object.assign(process.env,before);
  const next=resolve('node_modules/next/dist/bin/next');
- if(process.env.AI_OFFICE_CONVERSATION_SKIP_BUILD!=='true')assert.equal(spawnSync(process.execPath,[next,'build'],{env,stdio:'ignore'}).status,0);
+ if(process.env.AI_OFFICE_CONVERSATION_SKIP_BUILD!=='true'){const guarded=await withTsConfigGuard(()=>spawnSync(process.execPath,[next,'build'],{env,stdio:'ignore'}));assert.equal(guarded.value.status,0);assert.equal(guarded.restored,false,'tsconfig.json was corrupted by this build despite the guard lock');}
  const server=spawn(process.execPath,[next,'start','--hostname','127.0.0.1','--port','3925'],{env,stdio:'ignore'});const base='http://127.0.0.1:3925';let browser;
  try{
   for(let i=0;i<100;i++){try{if((await fetch(base+'/office/login')).ok)break;}catch{}await new Promise(r=>setTimeout(r,300));}
