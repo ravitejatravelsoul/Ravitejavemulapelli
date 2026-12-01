@@ -4,6 +4,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium } from "playwright";
 import { readFile, workspaceExists, getContentType, WorkspacePathError } from "./workspace-service.ts";
+import { isBlockedNetworkTarget } from "./network-isolation.ts";
 
 /**
  * Real, provider-independent browser QA for a project's actual generated
@@ -69,27 +70,6 @@ function startEphemeralStaticServer(projectId: string): Promise<{ server: http.S
 
 function stopServer(server: http.Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
-}
-
-/**
- * Hostnames the verification browser must never reach — every loopback,
- * RFC1918 private range, and link-local address (169.254.0.0/16 also
- * covers the cloud-metadata endpoint IP used by several cloud providers)
- * OTHER than this call's own ephemeral static server, which is allowed
- * through by its exact origin, checked separately. Generated code is
- * untrusted (Priority 0 security hardening): nothing it runs in this
- * headless browser may probe the host's internal network or any other
- * local service. Deliberately does NOT restrict public internet hosts —
- * workspace-integrity.ts's own design already permits a deliverable to
- * reference a real CDN script/stylesheet, and this check must not
- * regress that.
- */
-function isBlockedNetworkTarget(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h === "::1" || h === "0.0.0.0") return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[0-1])\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^fe80:|^fc[0-9a-f]{2}:|^fd[0-9a-f]{2}:/.test(h)) return true;
-  return false;
 }
 
 /**

@@ -49,6 +49,47 @@ test("office lease serializes workers and CAS refuses concurrent catalog edits",
   }finally{globalThis.fetch=original;db.close();}
 });
 
+// Real incident (2026-11-29): a lease abandoned by a killed/crashed
+// worker used to require a SEPARATE, manual recovery script before any
+// project could make progress again. The lease already self-records
+// its own bounded expiresAt — this proves acquireModelCatalog reclaims
+// one automatically once that moment has passed, while still refusing
+// a lease that has not yet expired (never stealing a genuinely live
+// worker's lease).
+test("acquireModelCatalog automatically reclaims a lease past its own recorded expiry, but refuses one that has not yet expired",async()=>{
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null);
+  const base=exportModelCatalog(db);
+  const original=globalThis.fetch;
+  const config={token:"test",owner:"test",repo:"test",branch:"test"};
+
+  // Case 1: a lease that expired 1ms ago is automatically reclaimed.
+  let content=JSON.stringify({...base,lease:{id:"dead-worker-lease",expiresAt:Date.now()-1}});
+  let sha="stale-sha";
+  globalThis.fetch=async(_url,init)=>{
+    if(!init?.method||init.method==="GET")return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha});
+    const body=JSON.parse(String(init.body));
+    if(body.sha!==sha)return new Response("conflict",{status:409});
+    content=Buffer.from(body.content,"base64").toString();sha+="x";
+    return Response.json({content:{sha}});
+  };
+  try{
+    const held=await acquireModelCatalog(config);
+    assert.notEqual(held.catalog.lease!.id,"dead-worker-lease","a genuinely new lease must be issued, not the dead one reused");
+    assert.ok(held.catalog.lease!.expiresAt>Date.now(),"the newly-issued lease has a fresh, real expiry");
+  }finally{/* fetch restored below */}
+
+  // Case 2: a lease that still has 10 real minutes left must NOT be reclaimed.
+  content=JSON.stringify({...base,lease:{id:"live-worker-lease",expiresAt:Date.now()+10*60_000}});
+  sha="live-sha";
+  try{
+    await assert.rejects(acquireModelCatalog(config),(error:unknown)=>{
+      assert.ok(error instanceof ModelCatalogLeasedError);
+      assert.match((error as Error).message,/still-live/i);
+      return true;
+    });
+  }finally{globalThis.fetch=original;db.close();}
+});
+
 // Real incident, Scenario B acceptance run (2026-11-29): the GitHub
 // Actions `concurrency` group only serializes runs for the SAME
 // project — two DIFFERENT projects' workers can legitimately acquire

@@ -144,12 +144,35 @@ export async function readModelCatalog(config:RemoteRuntimeConfig){
   const file=await new GitHubClient(config).getFile(CATALOG_PATH);
   return {catalog:file?catalogSchema.parse(JSON.parse(file.content)):null,sha:file?.sha??null};
 }
+/**
+ * Real incident (2026-11-29, Scenario B acceptance run and the
+ * following runtime-resilience pass): a lease abandoned by a killed or
+ * crashed worker used to require an owner to run a separate, manual
+ * recovery script (`ai-office-remote-release-stuck-catalog-lease.ts`)
+ * before any project could make progress again — the SAME class of
+ * "stale lease" `recoverStaleLeases()` (runner.ts) already heals
+ * automatically for TASK leases, just not applied here. The lease
+ * already self-records its own bounded `expiresAt` (20 minutes from
+ * acquisition) specifically so this is checkable without any new
+ * state: once that moment has passed, the previous holder is
+ * definitionally gone (no real worker run has ever taken anywhere
+ * close to 20 minutes for one bounded cycle), so the next acquirer
+ * reclaims it automatically instead of failing. A lease that has NOT
+ * yet reached its own expiry still refuses outright — this never
+ * steals a genuinely live worker's lease, only a provably timed-out
+ * one, exactly the same guarantee `recoverStaleLeases` already gives
+ * for task leases.
+ */
+function isLeaseStale(lease: { expiresAt: number }): boolean {
+  return lease.expiresAt < Date.now();
+}
+
 export async function acquireModelCatalog(config:RemoteRuntimeConfig){
   const {catalog,sha}=await readModelCatalog(config);
   if(!catalog||!sha)throw new Error("Remote model catalog is not synchronized");
-  // No automatic lease stealing: an interrupted worker requires explicit recovery review.
-  // This fails closed rather than discarding possibly unpersisted provider failures.
-  if(catalog.lease)throw new ModelCatalogLeasedError("Remote routing catalog is leased; retry after worker completion or inspect interrupted lease");
+  if(catalog.lease && !isLeaseStale(catalog.lease)){
+    throw new ModelCatalogLeasedError("Remote routing catalog is leased by a still-live worker; retry after it completes.");
+  }
   const lease={id:randomUUID(),expiresAt:Date.now()+20*60_000};
   const reserved={...catalog,lease};
   let result:{sha:string};

@@ -1,5 +1,7 @@
 import "server-only";
-import { listFiles, getFileSize } from "../workspace/workspace-service.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { listFiles, getFileSize, readFile } from "../workspace/workspace-service.ts";
+import { listWorkspaceFileRecords, deleteWorkspaceFileRecord } from "../domain/workspace.ts";
 
 /**
  * Real incident, Scenario B acceptance run (2026-11-27): a real `npm
@@ -132,4 +134,46 @@ export async function validateWorkspaceForUpload(
   }
 
   return { ok: true, allowed, denied, totalBytes };
+}
+
+export interface ReconciliationResult {
+  /** Rows removed because their path violates the same denylist applyFileOperations now enforces at write time — a leftover from before that enforcement existed. */
+  removedProhibited: string[];
+  /** Rows removed because the file they reference no longer exists on the real, synced workspace at all — orphaned metadata, not a prohibited path. */
+  removedMissing: string[];
+}
+
+/**
+ * Real incident (2026-11-29): a `workspace_files` row recorded for a
+ * path that got written before `applyFileOperations` enforced this
+ * same denylist survived an unrelated cleanup of the actual file,
+ * and crashed every later cycle that needed it for real AI-call
+ * context (context-budget-manager.ts's `selectAndReadFiles` reads
+ * this table, not a live filesystem walk). That one row was fixed by
+ * hand, once, for one project — this is the generic version: run for
+ * ANY project, on every cycle, after its real files are already on
+ * local disk (post-`downloadWorkspace`), so a stale or prohibited
+ * record is reconciled away automatically, with no owner action and
+ * no per-project script. Removing a row here never touches the real
+ * file (there either isn't one, or it's one `applyFileOperations`
+ * would refuse to let exist going forward anyway) — this only ever
+ * makes the DB's own bookkeeping consistent with reality.
+ */
+export async function reconcileStaleWorkspaceFileRecords(db: DatabaseSync, projectId: string): Promise<ReconciliationResult> {
+  const removedProhibited: string[] = [];
+  const removedMissing: string[] = [];
+  for (const record of listWorkspaceFileRecords(db, projectId)) {
+    if (describeUploadViolation(record.path) !== null) {
+      deleteWorkspaceFileRecord(db, projectId, record.path);
+      removedProhibited.push(record.path);
+      continue;
+    }
+    try {
+      await readFile(projectId, record.path);
+    } catch {
+      deleteWorkspaceFileRecord(db, projectId, record.path);
+      removedMissing.push(record.path);
+    }
+  }
+  return { removedProhibited, removedMissing };
 }

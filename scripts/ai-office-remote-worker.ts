@@ -17,6 +17,7 @@ import {
   GitHubContentConflictError,
 } from "../lib/ai-office/remote/remote-state-store.ts";
 import { downloadWorkspace, uploadWorkspace } from "../lib/ai-office/remote/remote-workspace-sync.ts";
+import { reconcileStaleWorkspaceFileRecords } from "../lib/ai-office/remote/workspace-upload-policy.ts";
 import { GitHubClient, GitHubRateLimitError, checkRateLimit, getGlobalGitHubRequestCount } from "../lib/ai-office/remote/github-client.ts";
 import { acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, ModelCatalogLeasedError } from "../lib/ai-office/remote/model-catalog.ts";
 import { restoreProviderTokenWindows } from "../lib/ai-office/agents/agent-runner.ts";
@@ -154,6 +155,18 @@ async function main(): Promise<void> {
     log("hydrating ephemeral database...");
     db = hydrateEphemeralDb(office, bundle,held?.catalog);
     if(held)restoreProviderTokenWindows(held.catalog.tokenWindows);
+
+    // Real incident (2026-11-29): a workspace_files row left over from
+    // before applyFileOperations enforced the deliverable denylist (or
+    // from any other mismatch between the DB manifest and what's
+    // really in the synced workspace) crashed the next real AI call's
+    // context-building step with an uncaught ENOENT. Reconciled
+    // automatically every cycle, for any project, now that the real
+    // files are on local disk — no owner action, no per-project script.
+    const reconciled = await reconcileStaleWorkspaceFileRecords(db, projectId);
+    if (reconciled.removedProhibited.length > 0 || reconciled.removedMissing.length > 0) {
+      log(`reconciled stale workspace_files records — removed ${reconciled.removedProhibited.length} prohibited-path record(s) and ${reconciled.removedMissing.length} missing-file record(s).`);
+    }
 
     log("running one bounded cycle...");
     let currentBundleSha = bundleSha;

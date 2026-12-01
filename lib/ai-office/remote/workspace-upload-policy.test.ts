@@ -4,7 +4,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFile, createWorkspace } from "../workspace/workspace-service.ts";
-import { describeUploadViolation, filterUploadableFiles, validateWorkspaceForUpload, DEFAULT_WORKSPACE_UPLOAD_LIMITS } from "./workspace-upload-policy.ts";
+import { describeUploadViolation, filterUploadableFiles, validateWorkspaceForUpload, reconcileStaleWorkspaceFileRecords, DEFAULT_WORKSPACE_UPLOAD_LIMITS } from "./workspace-upload-policy.ts";
+import { createTestDb } from "../db/test-helpers.ts";
+import { getOwner } from "../domain/users.ts";
+import { createProjectWithIdea } from "../domain/projects.ts";
+import { upsertWorkspaceFileRecord, listWorkspaceFileRecords, getOrCreateWorkspace } from "../domain/workspace.ts";
+import { createTask } from "../domain/tasks.ts";
+
+process.env.OFFICE_OWNER_EMAIL = "test-owner@example.invalid";
+process.env.OFFICE_OWNER_PASSWORD_HASH = "synthetic-test-salt:synthetic-test-hash-not-a-real-scrypt-output";
 
 /**
  * Real incident, Scenario B acceptance run (2026-11-27): 747
@@ -119,4 +127,60 @@ test("createWorkspace + an ordinary small real app stays well within every defau
   const result = await validateWorkspaceForUpload(id);
   assert.equal(result.ok, true);
   assert.equal(result.denied.length, 0);
+});
+
+// Real incident (2026-11-29): a workspace_files row recorded before
+// applyFileOperations enforced this same denylist survived an
+// unrelated cleanup of the actual file, and crashed the next real AI
+// call's context-building step with an uncaught ENOENT reading it.
+// This is the generic, automatic reconciliation — no owner action, no
+// per-project script — that runs every cycle, for any project.
+test("reconcileStaleWorkspaceFileRecords removes both prohibited-path and missing-file records, leaving real records untouched", async () => {
+  const t = createTestDb();
+  try {
+    const owner = getOwner(t.db)!;
+    const { project } = createProjectWithIdea(t.db, { title: "P", rawIdeaText: "Build a small tool.", ownerId: owner.id });
+    getOrCreateWorkspace(t.db, project.id);
+    const task1 = createTask(t.db, { projectId: project.id, roleId: "frontend-developer", title: "Implement frontend" });
+    const task2 = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend" });
+
+    await writeFile(project.id, "index.html", "<html></html>");
+    upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "index.html", sizeBytes: 13, roleId: "frontend-developer", taskId: task1.id });
+
+    // A prohibited-path record — the real file was never even written here, matching how a pre-fix bug could have left one.
+    upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "node_modules/wide-align/index.js", sizeBytes: 100, roleId: "backend-developer", taskId: task2.id });
+
+    // A missing-file record — a real file that existed once but no longer does (e.g. removed by an unrelated cleanup).
+    upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "removed-file.txt", sizeBytes: 5, roleId: "backend-developer", taskId: task2.id });
+
+    const result = await reconcileStaleWorkspaceFileRecords(t.db, project.id);
+
+    assert.deepEqual(result.removedProhibited, ["node_modules/wide-align/index.js"]);
+    assert.deepEqual(result.removedMissing, ["removed-file.txt"]);
+
+    const remaining = listWorkspaceFileRecords(t.db, project.id);
+    assert.deepEqual(remaining.map((r) => r.path), ["index.html"], "the real, legitimate record must be completely untouched");
+  } finally {
+    t.close();
+  }
+});
+
+test("reconcileStaleWorkspaceFileRecords is a safe no-op when every record is real and legitimate", async () => {
+  const t = createTestDb();
+  try {
+    const owner = getOwner(t.db)!;
+    const { project } = createProjectWithIdea(t.db, { title: "P", rawIdeaText: "Build a small tool.", ownerId: owner.id });
+    getOrCreateWorkspace(t.db, project.id);
+    const task1 = createTask(t.db, { projectId: project.id, roleId: "frontend-developer", title: "Implement frontend" });
+    await writeFile(project.id, "index.html", "<html></html>");
+    upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "index.html", sizeBytes: 13, roleId: "frontend-developer", taskId: task1.id });
+
+    const result = await reconcileStaleWorkspaceFileRecords(t.db, project.id);
+
+    assert.deepEqual(result.removedProhibited, []);
+    assert.deepEqual(result.removedMissing, []);
+    assert.equal(listWorkspaceFileRecords(t.db, project.id).length, 1);
+  } finally {
+    t.close();
+  }
 });

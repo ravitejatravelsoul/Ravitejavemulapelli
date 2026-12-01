@@ -321,3 +321,68 @@ http.createServer((req, res) => {
     assert.match(result.summary, /exited on its own/i);
   });
 });
+
+// Real gap closure (2026-11-30): the generated backend's own `node`
+// process had no outbound network restriction at all — a malicious or
+// compromised backend (or one of its real npm dependencies) could
+// reach the host's internal network or exfiltrate data, and nothing
+// stopped it. This proves the network-guard-preload.cjs fix for real:
+// the generated backend's OWN code attempts a real SSRF-shaped call
+// (to a real loopback listener THIS TEST controls), and the attempt
+// must be blocked before it ever reaches that listener.
+describe("network isolation for the generated backend process itself", () => {
+  test("a generated backend's own fetch() to a loopback/internal target is blocked before it ever reaches a real listener there", async () => {
+    const http = await import("node:http");
+
+    let internalListenerHit = false;
+    const internalServer = http.createServer((_req, res) => {
+      internalListenerHit = true;
+      res.end("should never be reached");
+    });
+    const internalPort: number = await new Promise((resolve, reject) => {
+      internalServer.on("error", reject);
+      internalServer.listen(0, "127.0.0.1", () => resolve((internalServer.address() as { port: number }).port));
+    });
+
+    try {
+      const id = "ssrf-attempt-backend";
+      await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
+      // On startup, this backend immediately attempts an SSRF-shaped
+      // call to a real internal listener (this test's own server) and
+      // reports the outcome via its own /__office_health body — real
+      // production code never needs a dedicated test route, so this
+      // reuses the one contract every generated backend already has.
+      await writeFile(
+        id,
+        "server.js",
+        `const http = require('http');
+         let ssrfResult = null;
+         fetch('http://127.0.0.1:${internalPort}/').then(
+           () => { ssrfResult = { blocked: false }; },
+           (err) => { ssrfResult = { blocked: true, code: err.code }; }
+         );
+         http.createServer((req, res) => {
+           res.writeHead(200, { 'Content-Type': 'application/json' });
+           res.end(JSON.stringify({ ok: true, ssrfResult }));
+         }).listen(Number(process.env.PORT), '127.0.0.1');`,
+      );
+
+      const result = await runBackendVerification(id, { startTimeoutMs: 10_000 });
+      assert.equal(result.status, "PASS", JSON.stringify(result));
+      const body = JSON.parse(String(result.details.healthBody)) as { ssrfResult: { blocked: boolean; code?: string } | null };
+      assert.equal(body.ssrfResult?.blocked, true, `expected the SSRF attempt to be blocked, got: ${JSON.stringify(body)}`);
+      assert.equal(body.ssrfResult?.code, "AI_OFFICE_NETWORK_BLOCKED");
+      assert.equal(internalListenerHit, false, "the real internal listener must never have received a connection at all");
+    } finally {
+      await new Promise((resolve) => internalServer.close(() => resolve(undefined)));
+    }
+  });
+
+  // The complementary "a legitimate public hostname is never blocked"
+  // guarantee is already proven at the unit level (network-isolation.test.ts
+  // runs example.com/api.github.com/cdn.jsdelivr.net through the exact
+  // same classification function both the browser guard and this
+  // server-side one share) — not repeated here as a real network
+  // call, which would make this test flaky/slow in a sandboxed runner
+  // with no real DNS path.
+});

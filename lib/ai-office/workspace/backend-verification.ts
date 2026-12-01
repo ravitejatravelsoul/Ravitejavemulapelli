@@ -5,8 +5,28 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readFile, workspaceExists, getWorkspaceRootDir, createWorkspace, listFiles, writeFile } from "./workspace-service.ts";
 import { runCommand, startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
+
+/**
+ * Real gap closure (2026-11-30): the generated backend's own `node`
+ * process had no outbound network restriction at all — see
+ * network-guard-preload.cjs's own docblock for exactly what this
+ * closes and why it must be a separate, standalone file rather than
+ * an import of network-isolation.ts. Resolved once, relative to this
+ * module's own real file location, so it works identically regardless
+ * of which directory `npm start` is actually invoked from.
+ *
+ * Forward slashes always, even on Windows: a real test on this real
+ * Windows machine found that `NODE_OPTIONS`'s own whitespace-aware
+ * parsing (independent of any shell) treats a backslash as an escape
+ * character, silently eating every one of them from a native
+ * Windows path before `--require` ever sees it. Node resolves forward
+ * slashes identically to backslashes on Windows, so this never loses
+ * anything — it just avoids a character NODE_OPTIONS can't carry.
+ */
+const NETWORK_GUARD_PRELOAD_PATH = fileURLToPath(new URL("./network-guard-preload.cjs", import.meta.url)).replace(/\\/g, "/");
 
 /**
  * Real full-stack execution, step 1 (Priority 0 #8) — until now, a
@@ -303,8 +323,16 @@ async function startVerifiedBackend(
     // across concurrent verifications), and use $DB_PATH for any
     // file-based database rather than a path it invents itself — see
     // this function's own docblock for why this DB is always
-    // isolated and ephemeral.
-    env: { PORT: String(port), DB_PATH: dbPath, NODE_ENV: "test" },
+    // isolated and ephemeral. NODE_OPTIONS loads the real network
+    // isolation guard (network-guard-preload.cjs) into this process
+    // (and the grandchild `node server.js` npm spawns, which inherits
+    // it) BEFORE any of the generated backend's own code runs.
+    // Real bug found by this module's own real test: NODE_OPTIONS is
+    // split on whitespace (it is parsed independently of any shell),
+    // so a path containing spaces — this office's own real checkout
+    // directory, on a real machine, has them — breaks `--require`
+    // into multiple garbage tokens unless the path itself is quoted.
+    env: { PORT: String(port), DB_PATH: dbPath, NODE_ENV: "test", NODE_OPTIONS: `--require "${NETWORK_GUARD_PRELOAD_PATH}"` },
   });
 
   const healthPath = options.healthPath ?? "/__office_health";
