@@ -204,6 +204,12 @@ The finished application must include:
     assert.ok(!roles.includes("backend-developer"), 'the idea explicitly says "No backend."');
   });
 
+  test("the exact real Scenario D idea text now correctly includes backend-developer — the literal real-world regression this fix closes", () => {
+    const { roles } = selectRoles("Build a small task management application for administrators and regular users.");
+    assert.ok(roles.includes("frontend-developer"), "it is a real user-facing app");
+    assert.ok(roles.includes("backend-developer"), "distinct administrator vs regular-user privilege levels can only be enforced server-side");
+  });
+
   test("frontend-only app (explicit UI signal, explicit no-backend)", () => {
     const { roles } = selectRoles("Build a static personal blog webpage with no backend and no database.");
     assert.ok(roles.includes("frontend-developer"));

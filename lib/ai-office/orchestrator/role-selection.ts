@@ -122,6 +122,29 @@ const BACKEND_SIGNALS = [
   "keep records",
   "keep track",
   "record keeping",
+  // Real defect, Scenario D acceptance run (2026-11-30): "Build a small
+  // task management application for administrators and regular users."
+  // matched no prior signal at all — "administrators"/"regular users"
+  // names two distinct account privilege levels without ever using the
+  // words "backend"/"database"/"auth"/"account". Enforcing that an
+  // administrator can do things a regular user cannot is inherently a
+  // server-side authorization concern (a client can always rewrite its
+  // own local state to claim admin), so the resulting plan had no
+  // backend-developer task at all — solution-architect nonetheless
+  // designed "integration with a RESTful backend" that no task would
+  // ever implement, and frontend-developer/qa-agent cycled through
+  // retries unable to produce a passing, real server-side-enforced
+  // result. Distinct privilege levels/roles among an app's users is a
+  // generic signal across many real ideas (a task manager, a forum, a
+  // CMS, a support ticket system), not specific to this one scenario.
+  "administrator",
+  "administrators",
+  "admin user",
+  "admin users",
+  "regular user",
+  "regular users",
+  "user roles",
+  "role-based access",
 ];
 const SECURITY_SIGNALS = ["auth", "login", "password", "payment", "credit card", "pii", "personal data", "external api", "third-party", "integration", "network"];
 const RESEARCH_SIGNALS = ["explore", "research", "investigate", "unfamiliar", "not sure", "prior art", "feasibility"];
