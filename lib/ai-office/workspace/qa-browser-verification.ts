@@ -378,8 +378,22 @@ export async function runQABrowserVerification(
     }
 
     await button.click({ timeout: 5000 });
-    await page.waitForTimeout(200);
-    const bodyTextAfter = ((await page.locator("body").innerText()) ?? "").trim();
+    // Real incident, Scenario C acceptance run (2026-12-01): a single
+    // fixed 200ms wait after the click was observed to be flaky on a
+    // real (shared, sometimes CPU-contended) GitHub Actions runner —
+    // the exact same button, on the exact same code, correctly PASSed
+    // when re-checked moments later on a lightly-loaded machine. A
+    // bounded poll (checking every 100ms, up to 3s total) returns as
+    // soon as a real change is observed instead of gambling on one
+    // fixed delay being long enough, while never waiting longer than
+    // necessary for the common case where the change is immediate.
+    let bodyTextAfter = bodyTextBefore;
+    const pollDeadline = Date.now() + 3000;
+    while (Date.now() < pollDeadline) {
+      bodyTextAfter = ((await page.locator("body").innerText().catch(() => bodyTextAfter)) ?? "").trim();
+      if (bodyTextAfter !== bodyTextBefore) break;
+      await page.waitForTimeout(100);
+    }
 
     if (bodyTextAfter === bodyTextBefore) {
       return finish("FAIL", "Clicking the button did not change any visible text on the page.", {
