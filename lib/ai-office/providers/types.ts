@@ -78,8 +78,27 @@ export interface TaskContext {
    * and QA roles. Empty for a project created before this existed, or
    * before product-owner's task has run — never assumed non-empty.
    */
-  /** Optional — omitted by every construction site that predates this field (most test fixtures, benchmark scenarios, remediation/semantic-repair call sites); always read as `task.acceptanceCriteria ?? []`. Only `context-builder.ts`'s real `buildTaskContext` ever populates it from real data. */
+  /** Optional — omitted by every construction site that predates this field (most test fixtures, benchmark scenarios, remediation/semantic-repair call sites); always read as `task.acceptanceCriteria ?? []`. Only `context-builder.ts`'s real `buildTaskContext` ever populates it from real data. For a decomposed work-package task, this is already narrowed to JUST that package's own criteria (see `workPackageContext` below) — never the whole project's list. */
   acceptanceCriteria?: Array<{ key: string; description: string; category: "required" | "inferred" | "optional" | "deferred" }>;
+  /**
+   * Present only for a work-package task created by token-aware
+   * decomposition (task-decomposition.ts) whose own index is not the
+   * first — i.e. real prior work already exists from an earlier
+   * package in the SAME sequence. Deliberately separate from
+   * `remediationContext`: this is not a failure/corrective attempt (no
+   * failureReason exists), it's a planned continuation, and the prompt
+   * section for it (structured-output-contract.ts) is worded
+   * accordingly. `currentFiles` bypasses the normal `allowedInputs`
+   * ("code") gate for frontend-developer/backend-developer — without
+   * it, work package 2+ would have no visibility into what an earlier
+   * package already built and would risk overwriting it instead of
+   * extending it.
+   */
+  workPackageContext?: {
+    index: number;
+    count: number;
+    currentFiles: Array<{ path: string; content: string }>;
+  };
 }
 
 export interface RemediationContext {

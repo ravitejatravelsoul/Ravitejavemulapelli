@@ -210,9 +210,24 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
     estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext);
   }
 
-  // d. Exclude further unrelated files — halve the file budget and re-select.
-  if (estimatedInputTokens > budget.targetEstimatedInputTokens && (workingContext.relevantFiles?.length ?? 0) > 1) {
-    const tighterBudget: CapabilityContextBudget = { ...budget, maxFiles: Math.max(1, Math.floor(budget.maxFiles / 2)) };
+  // d. Exclude further unrelated files — halve the file budget and
+  // re-select, REPEATEDLY until it actually fits or there is nothing
+  // left to drop (down to zero files — unlike requirements/architecture,
+  // files are explicitly droppable content). Real incident, token-aware
+  // execution (2026-12-01): a single halving pass was tuned for the
+  // generic CODING ceiling (18k/24k); called again with a much tighter,
+  // real free-tier `inputTokenCeiling` (e.g. a compact retry targeting a
+  // provider's own reported, smaller limit), one halving often wasn't
+  // enough to converge, and this returned a still-oversized context
+  // (`blocked: true`) instead of the smaller one that further halving
+  // would have found — silently defeating the compact-retry mechanism
+  // that depends on this function actually trying harder when asked to.
+  // Bounded by the file count itself (each iteration strictly reduces
+  // maxFiles or the loop ends), never unbounded.
+  while (estimatedInputTokens > budget.targetEstimatedInputTokens && (workingContext.relevantFiles?.length ?? 0) > 0) {
+    const nextMaxFiles = Math.floor(budget.maxFiles > 1 ? budget.maxFiles / 2 : 0);
+    if (nextMaxFiles >= (workingContext.relevantFiles?.length ?? 0)) break; // no further reduction possible this way
+    const tighterBudget: CapabilityContextBudget = { ...budget, maxFiles: nextMaxFiles };
     selection = await selectAndReadFiles(db, task.projectId, task.id, task.title, failingChecks, tighterBudget);
     workingContext = {
       ...workingContext,
@@ -221,6 +236,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
     };
     shrinkStepsApplied.push(`reduced included files to the ${tighterBudget.maxFiles} most relevant`);
     estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext);
+    budget.maxFiles = tighterBudget.maxFiles;
   }
 
   // e. Trim oversized file excerpts — last resort, and never for the file a

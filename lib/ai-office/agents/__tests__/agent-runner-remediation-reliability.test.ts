@@ -13,6 +13,7 @@ import { upsertWorkspaceFileRecord } from "../../domain/workspace.ts";
 import { getAgentRole } from "../../domain/agent-roles.ts";
 import { buildTaskContext } from "../context-builder.ts";
 import { optimizeContextForPaidCall } from "../../context/context-budget-manager.ts";
+import { getFreeTierConservativeInputCeiling } from "../../context/capability-budgets.ts";
 import {
   upsertModelRegistryEntry as rawUpsert,
   recordModelHealthCheck,
@@ -180,7 +181,10 @@ describe("HTTP 413 (request too large) — never a health failure, never an iden
       const task = (await import("../../domain/tasks.ts")).getTask(ctx.t.db, ctx.taskId)!;
       const role = getAgentRole(ctx.t.db, "frontend-developer")!;
       const context = await buildTaskContext(ctx.t.db, task, role, { attemptNumber: 2 });
-      const base = await optimizeContextForPaidCall({ db: ctx.t.db, role, task, context, capability: "CODING", routingMode: "FREE_MULTI_MODEL" });
+      // Mirrors executeTask's own real inputTokenCeiling (2026-12-01) so
+      // this test's derived "provider-reported limit" reflects what is
+      // ACTUALLY sent now, not a stale, larger pre-shrink estimate.
+      const base = await optimizeContextForPaidCall({ db: ctx.t.db, role, task, context, capability: "CODING", routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: getFreeTierConservativeInputCeiling() });
       assert.ok(base.ok);
       return fn({ ...ctx, baseEstimate: base.telemetry.estimatedInputTokens });
     });

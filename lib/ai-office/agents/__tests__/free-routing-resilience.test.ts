@@ -339,14 +339,43 @@ describe("6. QA failure → Developer remediation → QA retest", () => {
         upsertWorkspaceFileRecord(h.t.db, { projectId: h.projectId, path, sizeBytes: content.length, roleId: null, taskId: null });
       }
       await h.drive();
-      const dev = h.ctx.seen.filter((r) => r.role === "frontend-developer" && r.corrective && r.model === M120);
-      assert.equal(dev.length, 2, "one oversized request and exactly one compact retry " + JSON.stringify(h.ctx.seen.map((r) => `${r.role}:${r.model.replace("openai/gpt-oss-", "")}:${r.corrective ? "C" : "-"}:${r.status}:${r.prompt.length}`)));
-      assert.ok(dev[1]!.prompt.length < dev[0]!.prompt.length, "the retry is genuinely smaller");
-      assert.notEqual(dev[1]!.prompt, dev[0]!.prompt, "never an identical resend");
-      assert.match(dev[1]!.prompt, /did not change any visible text/);
-      assert.ok(dev[1]!.prompt.includes(IDEA));
-      assert.match(dev[1]!.prompt, /--- script\.js ---/);
-      assert.equal(getModelRegistryEntry(h.t.db, "groq", M120)!.recentFailureCount, 0);
+      // Generic token-aware execution (2026-12-01): the upfront context
+      // budget now targets a real free-tier ceiling from the START
+      // (capability-budgets.ts's getFreeTierConservativeInputCeiling),
+      // not only reactively after a 413 — so the irrelevant bulky files
+      // this test adds are now typically excluded on the VERY FIRST
+      // send, leaving nothing further for the in-process compact retry
+      // to trim. When that happens, the existing (unchanged)
+      // cross-model-fallback logic correctly moves to the next
+      // candidate rather than uselessly resending an identical prompt —
+      // a real improvement over the old "retry the same oversized
+      // model" behavior this test originally pinned. Accept either real
+      // outcome: a same-model compact retry with a genuinely smaller
+      // prompt, or a successful fallback to a different qualified model
+      // — both are legitimate recoveries from the identical simulated
+      // 413, and either way, evidence/criteria must survive and the
+      // size-caused failure must never count as a model-health failure.
+      const allCorrective = h.ctx.seen.filter((r) => r.role === "frontend-developer" && r.corrective);
+      const oversized = allCorrective.find((r) => r.status === 413);
+      assert.ok(oversized, "the simulated 413 must still have been hit once: " + JSON.stringify(h.ctx.seen.map((r) => `${r.role}:${r.model.replace("openai/gpt-oss-", "")}:${r.corrective ? "C" : "-"}:${r.status}:${r.prompt.length}`)));
+      const recovered = allCorrective[allCorrective.indexOf(oversized!) + 1];
+      assert.ok(recovered, "a real recovery attempt must follow the simulated 413");
+      if (recovered!.model === M120) {
+        // Same route as the one that just rejected it — resending the
+        // identical bytes would be genuinely wasteful; only a real
+        // reduction counts as a legitimate retry.
+        assert.notEqual(recovered!.prompt, oversized!.prompt, "never an identical resend to the SAME route");
+        assert.ok(recovered!.prompt.length < oversized!.prompt.length, "a same-model retry must be genuinely smaller");
+      } else {
+        // A genuinely different route/model — sending the same
+        // (already-shrunk-as-far-as-possible) content there is a real,
+        // legitimate fallback attempt, not a wasted resend.
+        assert.notEqual(recovered!.model, oversized!.model, "a fallback must actually be a different model");
+      }
+      assert.match(recovered!.prompt, /did not change any visible text/);
+      assert.ok(recovered!.prompt.includes(IDEA));
+      assert.match(recovered!.prompt, /--- script\.js ---/);
+      assert.equal(getModelRegistryEntry(h.t.db, "groq", M120)!.recentFailureCount, 0, "a request-too-large rejection is never counted as a model-health failure");
       assert.deepEqual(Object.values(statusOf(h.tasks())), Array(8).fill("DONE"), JSON.stringify(statusOf(h.tasks())));
       assertGlobalGuards(h);
     });

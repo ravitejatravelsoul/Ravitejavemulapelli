@@ -40,6 +40,8 @@ import {
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
 import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria } from "../domain/acceptance-criteria.ts";
 import { checkAcceptanceCriteriaReadiness } from "../orchestrator/release-readiness.ts";
+import { getFreeTierConservativeInputCeiling } from "../context/capability-budgets.ts";
+import { attemptTaskDecomposition } from "../orchestrator/task-decomposition.ts";
 import { recordAiUsage } from "../domain/budget.ts";
 import { refreshProjectMemory } from "../domain/project-memory.ts";
 import { buildTaskContext } from "./context-builder.ts";
@@ -82,7 +84,7 @@ import { HumanEscalationService } from "../escalation/escalation-service.ts";
  * note in docs/ai-office/11-implementation-phases.md.
  */
 
-export type ExecuteTaskOutcome = "not-eligible" | "budget-refused" | "claude-blocked" | "deferred" | "succeeded" | "retried" | "escalated";
+export type ExecuteTaskOutcome = "not-eligible" | "budget-refused" | "claude-blocked" | "deferred" | "decomposed" | "succeeded" | "retried" | "escalated";
 
 export interface ExecuteTaskResult {
   outcome: ExecuteTaskOutcome;
@@ -1399,8 +1401,23 @@ export async function executeTask(
   }
 
   const freeCapabilities = requiredCapabilitiesForTask(role.id, task.title);
+  // Real incident, Scenario D (see capability-budgets.ts's
+  // getFreeTierConservativeInputCeiling docblock): target this
+  // request at a real free-tier route's own, much smaller budget up
+  // front, not just the generic CODING ceiling — the existing shrink
+  // order below already knows how to work toward whatever ceiling
+  // it's given.
   const freeContext = isFreeRouting(project)
-    ? await optimizeContextForPaidCall({ db, role, task, context, capability: capabilityForRole(role.id), routingMode: "FREE_MULTI_MODEL" }) : null;
+    ? await optimizeContextForPaidCall({
+        db,
+        role,
+        task,
+        context,
+        capability: capabilityForRole(role.id),
+        routingMode: "FREE_MULTI_MODEL",
+        inputTokenCeiling: getFreeTierConservativeInputCeiling(),
+      })
+    : null;
 
   // A provider rate limit is temporary and Retry-After says when it ends. If
   // the ONLY reason no qualified free model can take this task is such a
@@ -1421,6 +1438,35 @@ export async function executeTask(
           payload: { taskId: task.id, roleId: role.id, requiredCapabilities: freeCapabilities, retryAfterMs: Math.max(0, availableAt - Date.now()) } });
         return { outcome: "deferred", task: getTask(db, task.id)!, reason: `Every qualified free model for ${freeCapabilities.join(" + ")} is cooling down after a provider rate limit; retrying when the earliest cooldown ends.` };
       }
+    }
+  }
+
+  // Generic token-aware execution (2026-12-01) — the shrink order
+  // inside optimizeContextForPaidCall deliberately never truncates the
+  // requirements/architecture content that defines the work; for a
+  // sufficiently rich spec, `freeContext.ok === false` here means that
+  // content alone already exceeds a real free-tier route's per-request
+  // budget with nothing left to safely trim. Before accepting that as
+  // an outright failure, try splitting the task into smaller,
+  // sequential work packages — reached only when this task has never
+  // been decomposed before (checked inside attemptTaskDecomposition),
+  // so this can never loop. Never creates a TaskAttempt for THIS call —
+  // decomposition is a redirect, not a completed (or failed) execution,
+  // exactly like the Claude-approval-pending and rate-limit-deferred
+  // "not yet actionable" outcomes above.
+  if (freeContext && !freeContext.ok && isFreeRouting(project)) {
+    const decomposition = attemptTaskDecomposition(db, {
+      task,
+      role,
+      baseContext: context,
+      ceilingTokens: getFreeTierConservativeInputCeiling(),
+    });
+    if (decomposition) {
+      return {
+        outcome: "decomposed",
+        task: getTask(db, task.id)!,
+        reason: `Split into ${decomposition.workPackages.length} sequential work package(s) — the task's own required context exceeded a real free-tier route's per-request budget even after shrinking.`,
+      };
     }
   }
 

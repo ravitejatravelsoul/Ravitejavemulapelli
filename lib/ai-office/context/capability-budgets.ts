@@ -124,3 +124,35 @@ export const DEFAULT_CAPABILITY_CONTEXT_BUDGETS: Readonly<Record<ModelCapability
 /** Bounded headroom for reasoning plus the complete structured answer in free orchestration.
  * Included in context-fit selection and request telemetry, never an extra retry. */
 export const FREE_REASONING_OUTPUT_RESERVE = 4_096;
+
+/**
+ * Real incident, Scenario D acceptance run (2026-12-01): the CODING
+ * capability's own target/burst ceilings (18k/24k) are sized for a
+ * paid provider's much larger context window — a real free-tier
+ * route's own per-request token quota can be far smaller (Groq's free
+ * tier: 8000 tokens total, input + output, observed directly via
+ * `x-ratelimit-*` response headers). A task whose context fit
+ * comfortably under CODING's generic ceiling still failed outright
+ * ("request too large... not sent") against the REAL route it was
+ * actually dispatched to, because nothing passed that real, smaller
+ * number into the context-budget shrink order at the point size
+ * decisions were made.
+ *
+ * This is a conservative, generic floor — not specific to Groq or to
+ * any one idea — used as `optimizeContextForPaidCall`'s
+ * `inputTokenCeiling` for FREE_MULTI_MODEL routing so its EXISTING
+ * shrink order targets a real free-tier budget up front, and as the
+ * trigger threshold task-decomposition.ts checks before splitting an
+ * oversized task into work packages. Configurable (a future, larger
+ * confirmed-free-tier provider should raise it) via
+ * `AI_OFFICE_FREE_TIER_CONSERVATIVE_INPUT_CEILING`; falls back to the
+ * default on anything missing/invalid.
+ */
+const DEFAULT_FREE_TIER_CONSERVATIVE_INPUT_CEILING = 8_000;
+
+export function getFreeTierConservativeInputCeiling(): number {
+  const raw = process.env.AI_OFFICE_FREE_TIER_CONSERVATIVE_INPUT_CEILING;
+  if (!raw) return DEFAULT_FREE_TIER_CONSERVATIVE_INPUT_CEILING;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_FREE_TIER_CONSERVATIVE_INPUT_CEILING;
+}

@@ -40,7 +40,7 @@ export interface TaskRow {
   retryBaselineAttemptCount: number | null;
   /** Token-aware decomposition (2026-12-01): JSON array of this task's work-package child task IDs, set once (never mutated) when this task was split instead of dispatched. NULL for every task that was never decomposed. See `task-decomposition.ts`. */
   decomposedIntoTaskIds: string | null;
-  /** Set only on a work-package child task created by decomposition — JSON `{ originalTaskId, index, count }` (1-based `index`). NULL for every ordinary task. */
+  /** Set only on a work-package child task created by decomposition — JSON `{ originalTaskId, index, count, criterionKeys }` (1-based `index`; `criterionKeys` is the subset of the project's acceptance criteria THIS package covers — see context-builder.ts). NULL for every ordinary task. */
   workPackage: string | null;
 }
 
@@ -166,6 +166,7 @@ export function createWorkPackageTask(
     originalTaskId: string;
     index: number;
     count: number;
+    criterionKeys: string[];
   },
 ): TaskRow {
   const now = Date.now();
@@ -180,7 +181,7 @@ export function createWorkPackageTask(
     input.title,
     now,
     now,
-    JSON.stringify({ originalTaskId: input.originalTaskId, index: input.index, count: input.count }),
+    JSON.stringify({ originalTaskId: input.originalTaskId, index: input.index, count: input.count, criterionKeys: input.criterionKeys }),
   );
   for (const dependsOnTaskId of input.dependsOnTaskIds) {
     db.prepare(`INSERT INTO task_dependencies (id, taskId, dependsOnTaskId, createdAt) VALUES (?, ?, ?, ?)`).run(randomUUID(), taskId, dependsOnTaskId, now);

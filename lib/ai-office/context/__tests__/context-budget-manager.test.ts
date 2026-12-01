@@ -97,6 +97,45 @@ describe("optimizeContextForPaidCall", () => {
     });
   });
 
+  test("file exclusion (shrink step d) keeps halving the file budget, not just once, until it actually fits under a tight inputTokenCeiling (2026-12-01)", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const { project } = setupProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "frontend-developer", title: "Implement frontend" });
+      const role = getAgentRole(t.db, "frontend-developer")!;
+
+      await writeFile(project.id, "index.html", "<html></html>");
+      upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "index.html", sizeBytes: 20, roleId: "frontend-developer", taskId: task.id });
+      // Several sizable, irrelevant files — a single halving of the
+      // default maxFiles (12 -> 6) still leaves most of these included,
+      // which was the real incident: one halving pass converged against
+      // the generic CODING ceiling, but not against a much tighter real
+      // free-tier ceiling (e.g. a compact retry targeting a provider's
+      // own smaller reported limit).
+      for (let i = 0; i < 8; i++) {
+        const path = `filler-${i}.txt`;
+        await writeFile(project.id, path, `irrelevant filler content ${i} `.repeat(300));
+        upsertWorkspaceFileRecord(t.db, { projectId: project.id, path, sizeBytes: 9000, roleId: null, taskId: null });
+      }
+
+      const context = await buildTaskContext(t.db, task, role, { attemptNumber: 1 });
+      const unconstrained = await optimizeContextForPaidCall({ db: t.db, capability: "CODING", role, task, context });
+      assert.ok(unconstrained.ok);
+      if (!unconstrained.ok) return;
+      assert.ok(unconstrained.telemetry.estimatedInputTokens > 3000, "the unconstrained estimate must genuinely be large enough to need real shrinking");
+
+      const tight = await optimizeContextForPaidCall({ db: t.db, capability: "CODING", role, task, context, inputTokenCeiling: 3000 });
+      assert.ok(tight.ok, `a tight-but-real ceiling must still be satisfiable by dropping enough files: ${JSON.stringify(!tight.ok ? tight.telemetry : null)}`);
+      if (!tight.ok) return;
+      assert.ok(tight.telemetry.estimatedInputTokens <= 3000, `the final estimate must actually be under the ceiling (${tight.telemetry.estimatedInputTokens})`);
+      assert.ok(
+        (tight.context.relevantFiles?.length ?? 0) < (unconstrained.context.relevantFiles?.length ?? 0),
+        "a tighter ceiling must result in fewer included files than the unconstrained call",
+      );
+      t.close();
+    });
+  });
+
   test("duplicate decisions are deduplicated — summaries/history compaction (Part 6a)", async () => {
     const t = createTestDb();
     const { project } = setupProject(t);

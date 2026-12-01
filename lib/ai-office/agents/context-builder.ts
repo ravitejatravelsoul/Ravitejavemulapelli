@@ -177,11 +177,23 @@ export async function buildTaskContext(
   const idea = getProjectIdea(db, task.projectId);
   const project = getProject(db, task.projectId);
   const remediationContext = await buildRemediationContext(db, task, role, options.attemptNumber ?? 1);
-  const acceptanceCriteria = listAcceptanceCriteriaForProject(db, task.projectId).map((c) => ({
+
+  // Token-aware decomposition (task-decomposition.ts): a work-package
+  // task only ever sees ITS OWN criterion subset, never the whole
+  // project's list — that's the entire point of splitting the task.
+  const workPackage = task.workPackage ? (JSON.parse(task.workPackage) as { index: number; count: number; criterionKeys: string[] }) : null;
+  const allCriteria = listAcceptanceCriteriaForProject(db, task.projectId);
+  const acceptanceCriteria = (workPackage ? allCriteria.filter((c) => workPackage.criterionKeys.includes(c.criterionKey)) : allCriteria).map((c) => ({
     key: c.criterionKey,
     description: c.description,
     category: c.category,
   }));
+  // Real prior work exists once we're past the first package in the
+  // sequence — give THIS package visibility into it regardless of the
+  // role's normal allowedInputs ("code") gate, or it would have no way
+  // to know what already exists and would risk overwriting it.
+  const workPackageContext =
+    workPackage && workPackage.index > 1 ? { index: workPackage.index, count: workPackage.count, currentFiles: await buildCurrentFiles(task.projectId) } : undefined;
 
   return {
     projectId: task.projectId,
@@ -196,6 +208,7 @@ export async function buildTaskContext(
     relevantDecisions,
     relevantFiles,
     acceptanceCriteria,
+    workPackageContext,
     scenario: options.scenario ?? defaultScenarioForAttempt(options.attemptNumber),
   };
 }

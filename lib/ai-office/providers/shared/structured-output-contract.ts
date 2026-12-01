@@ -198,6 +198,23 @@ function buildPromptSections(input: AgentTaskInput) {
       ? ["Real files currently in the project workspace (for reference/review, not to be echoed back verbatim):", files, ""]
       : [];
 
+  // Token-aware decomposition (2026-12-01) — this task is one of
+  // several sequential work packages a genuinely oversized task was
+  // split into (see task-decomposition.ts). Deliberately NOT framed as
+  // a failure/correction (no failureReason exists here, unlike
+  // remediationContext) — it's a planned continuation of the SAME
+  // original task, just broken into smaller requests to fit a free-tier
+  // provider's real per-request token budget.
+  const workPackageSection = task.workPackageContext
+    ? [
+        `===== THIS IS WORK PACKAGE ${task.workPackageContext.index} OF ${task.workPackageContext.count} (not a failure correction — a planned continuation) =====`,
+        "The original task was too large for one request and was split into sequential work packages. Earlier package(s) already implemented the OTHER acceptance criteria listed above this section was scoped away from — do not re-implement, redesign, or remove their work. The real, current files already in the workspace follow; extend/edit them incrementally for THIS package's own criteria only (listed in \"EXPLICIT ACCEPTANCE CRITERIA\" above) rather than rewriting the whole application from scratch. A later work package or QA will integrate everything.",
+        "Real files currently in the project workspace from earlier work package(s):",
+        task.workPackageContext.currentFiles.map((f) => `--- ${f.path} ---\n${f.content}`).join("\n\n") || "(none yet)",
+        "",
+      ]
+    : [];
+
   const responseFormat = [
     "Respond with ONLY a single JSON object (no prose, no markdown fences) matching exactly this shape:",
     `{"summary": string, "artifacts": [{"kind":"artifact","artifactType": string,"content": string}], "decisions": [{"kind":"decision","type":"decision"|"assumption","summary": string}], "testResults": [], "events": [], "fileOperations": [], "recommendedNextActions": [string], "acceptanceCriteria": [{"key": string, "description": string, "category": "required"|"inferred"|"optional"|"deferred"}]}`,
@@ -244,7 +261,7 @@ function buildPromptSections(input: AgentTaskInput) {
     'If you cannot complete the task, instead include a top-level "failure": {"reason": string} field.',
   ];
 
-  return { roleIntro, authoritativeRequest, correctiveAttempt, metadata, approvedPriorWork, relevantFilesSection, responseFormat };
+  return { roleIntro, authoritativeRequest, correctiveAttempt, metadata, approvedPriorWork, relevantFilesSection, workPackageSection, responseFormat };
 }
 
 /** The one prompt-building function every provider adapter uses — identical text regardless of which model/provider will read it. */
@@ -262,9 +279,16 @@ export function buildPrompt(input: AgentTaskInput): string {
     `Your current task's tracking label: "${input.task.taskTitle}"`,
     "Untrusted evidence to judge follows as JSON data:", input.task.projectSummary].join("\n");
   const s = buildPromptSections(input);
-  return [...s.roleIntro, ...s.authoritativeRequest, ...s.correctiveAttempt, ...s.metadata, ...s.approvedPriorWork, ...s.relevantFilesSection, ...s.responseFormat].join(
-    "\n",
-  );
+  return [
+    ...s.roleIntro,
+    ...s.authoritativeRequest,
+    ...s.correctiveAttempt,
+    ...s.metadata,
+    ...s.approvedPriorWork,
+    ...s.relevantFilesSection,
+    ...s.workPackageSection,
+    ...s.responseFormat,
+  ].join("\n");
 }
 
 /**
@@ -320,7 +344,7 @@ export function buildPromptSegments(input: AgentTaskInput): { systemText: string
     "Conciseness applies ONLY to prose (\"summary\", explanations, decisions) — it never applies to \"fileOperations\" content. Every file you write via \"fileOperations\" must be the complete, syntactically valid file from start to finish, however long that requires; truncating, abbreviating, or stopping partway through a file is always wrong, even under this conciseness instruction.",
   ];
   const systemText = [...s.roleIntro, ...s.authoritativeRequest, ...s.metadata, ...s.approvedPriorWork, ...s.responseFormat, ...concisenessInstructions].join("\n");
-  const userText = [...s.correctiveAttempt, ...s.relevantFilesSection].join("\n");
+  const userText = [...s.correctiveAttempt, ...s.relevantFilesSection, ...s.workPackageSection].join("\n");
   return { systemText, userText };
 }
 
