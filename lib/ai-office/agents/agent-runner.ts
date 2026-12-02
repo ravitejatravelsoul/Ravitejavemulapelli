@@ -38,7 +38,7 @@ import {
   listApprovalsForProject,
 } from "../domain/project-outputs.ts";
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
-import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria } from "../domain/acceptance-criteria.ts";
+import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria, listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { checkAcceptanceCriteriaReadiness } from "../orchestrator/release-readiness.ts";
 import { getFreeTierConservativeInputCeiling } from "../context/capability-budgets.ts";
 import { attemptTaskDecomposition } from "../orchestrator/task-decomposition.ts";
@@ -1456,11 +1456,32 @@ export async function executeTask(
   // exactly like the Claude-approval-pending and rate-limit-deferred
   // "not yet actionable" outcomes above.
   if (freeContext && !freeContext.ok && isFreeRouting(project)) {
+    const criteriaForDecomposition = listAcceptanceCriteriaForProject(db, project.id).filter((c) => c.category !== "deferred");
     const decomposition = attemptTaskDecomposition(db, {
       task,
       role,
       baseContext: context,
       ceilingTokens: getFreeTierConservativeInputCeiling(),
+    });
+    // Real decision-time trace (2026-12-02, "model routing root cause"
+    // assignment) — the exact telemetry optimizeContextForPaidCall
+    // computed for THIS real attempt (why it didn't fit even after its
+    // own shrink order ran) plus whether decomposition applied, captured
+    // in this same transaction rather than reconstructed afterward from
+    // a separate read — a prior investigation this session found that
+    // reconstructing this context by hand afterward does NOT reliably
+    // reproduce what a real attempt actually saw.
+    recordEvent(db, {
+      projectId: project.id,
+      type: "task.context_too_large_trace",
+      actor: "system",
+      payload: {
+        taskId: task.id, roleId: role.id, predictedAttemptNumber,
+        telemetry: freeContext.telemetry,
+        nonDeferredCriteriaCount: criteriaForDecomposition.length,
+        decomposed: decomposition !== null,
+        workPackageCount: decomposition?.workPackages.length ?? null,
+      },
     });
     if (decomposition) {
       return {
