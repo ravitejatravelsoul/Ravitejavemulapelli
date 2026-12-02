@@ -5,7 +5,7 @@ import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea } from "../../domain/projects.ts";
 import { createTask, addTaskDependency, getTask, listTaskDependencies } from "../../domain/tasks.ts";
 import { getAgentRole } from "../../domain/agent-roles.ts";
-import { recordAcceptanceCriterion } from "../../domain/acceptance-criteria.ts";
+import { recordAcceptanceCriterion, listAcceptanceCriteriaForProject } from "../../domain/acceptance-criteria.ts";
 import { planDecomposition, executeDecomposition, attemptTaskDecomposition, MIN_CRITERIA_TO_DECOMPOSE } from "../task-decomposition.ts";
 import type { TaskContext } from "../../providers/types.ts";
 
@@ -178,6 +178,48 @@ describe("attemptTaskDecomposition — the real entry point", () => {
     const reloadedOriginal = getTask(t.db, devTask.id)!;
     const second = attemptTaskDecomposition(t.db, { task: reloadedOriginal, role, baseContext, ceilingTokens: 4000 });
     assert.equal(second, null, "an already-decomposed task must never be decomposed again");
+    t.close();
+  });
+
+  // Real incident, Scenario D work packages (2026-12-02, found via the
+  // real decision-time telemetry trace this exact assignment asked
+  // for): a work package's own fixed content (architecture, UX spec,
+  // its own accumulated remediation history) could still exceed the
+  // ceiling even at zero files — the old blanket "never decompose a
+  // decomposition" guard made this a dead end instead of trying to
+  // split further. Decomposition must recurse, correctly re-scoped to
+  // only the work package's OWN criteria — never silently widening
+  // back out to the whole project's criteria set.
+  test("a work package that is still too large can itself be decomposed further, scoped only to its own criteria", () => {
+    const { t, devTask, role, baseContext } = setup();
+    const longDescription = "A fully independent, server-side-verified requirement. ".repeat(40);
+    for (let i = 0; i < 8; i++) {
+      recordAcceptanceCriterion(t.db, { projectId: devTask.projectId, taskId: devTask.id, criterionKey: `c${i}`, description: `${longDescription} (${i})`, category: "required" });
+    }
+    const first = attemptTaskDecomposition(t.db, { task: devTask, role, baseContext, ceilingTokens: 4000 });
+    assert.ok(first, "the original task must decompose into real work packages");
+    assert.equal(first!.workPackages.length, 2);
+    const [wp1] = first!.workPackages;
+    const wp1Keys = (JSON.parse(wp1!.workPackage!) as { criterionKeys: string[] }).criterionKeys;
+    assert.equal(wp1Keys.length, 4, "each first-level package should hold half of the 8 criteria");
+
+    // Simulate wp1 itself still being too large at its own real dispatch
+    // — a much tighter ceiling than the one that already accounted for
+    // 4 criteria, forcing a second, deeper split. Probed empirically via
+    // planDecomposition itself (the same real function) rather than
+    // guessed, since this fixture's per-criterion token cost is an
+    // implementation detail of buildPrompt/estimateTokens, not something
+    // this test should hardcode an assumption about.
+    const wp1Criteria = listAcceptanceCriteriaForProject(t.db, devTask.projectId).filter((c) => wp1Keys.includes(c.criterionKey));
+    let probeCeiling = 50;
+    while (!planDecomposition(role, baseContext, wp1Criteria, probeCeiling)) probeCeiling += 50;
+    const second = attemptTaskDecomposition(t.db, { task: wp1!, role, baseContext, ceilingTokens: probeCeiling });
+    assert.ok(second, "a still-oversized work package must itself be splittable, not a dead end");
+    assert.ok(second!.workPackages.length >= 2);
+    const allSubKeys = second!.workPackages.flatMap((wp) => (JSON.parse(wp.workPackage!) as { criterionKeys: string[] }).criterionKeys);
+    assert.deepEqual(allSubKeys.sort(), wp1Keys.sort(), "a sub-decomposition must cover exactly wp1's own 4 criteria — never fewer, never the other package's 4");
+
+    assert.equal(getTask(t.db, wp1!.id)!.status, "DONE", "wp1 itself is now superseded by its own children, same as any decomposed task");
     t.close();
   });
 

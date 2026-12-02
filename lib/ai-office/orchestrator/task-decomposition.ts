@@ -183,14 +183,36 @@ export function executeDecomposition(
  * criteria, already decomposed, or even a 1-criterion package still
  * doesn't fit — so the caller can fall through to the existing,
  * honest "too large" failure instead of a forced, broken split.
+ *
+ * Real incident, Scenario D work packages (2026-12-02, found via the
+ * real decision-time telemetry trace this exact assignment asked for):
+ * a work package can itself still be too large — its own fixed,
+ * never-shrunk content (architecture, UX spec, its own accumulated
+ * remediation history after a prior real failure) can exceed the
+ * ceiling even at zero files and even after step (d) correctly drops
+ * every droppable file. The original "never decompose a decomposition"
+ * guard treated this as a dead end — exactly the generic, recurring
+ * oversized-task problem this module exists to solve, now hit one
+ * level deeper. Decomposition is therefore allowed to recurse: a work
+ * package with >= MIN_CRITERIA_TO_DECOMPOSE of its OWN remaining
+ * criteria can itself be split further. This cannot loop forever —
+ * each split strictly reduces the criteria-per-package count, and
+ * `planDecomposition` already refuses below MIN_CRITERIA_TO_DECOMPOSE,
+ * so recursion bottoms out at an honest "too large" failure exactly
+ * like the non-recursive case always has, never a forced send.
  */
 export function attemptTaskDecomposition(
   db: DatabaseSync,
   ctx: { task: TaskRow; role: AgentRoleRow; baseContext: TaskContext; ceilingTokens: number },
 ): DecomposeResult | null {
-  if (ctx.task.workPackage) return null; // already a work package itself — never decompose a decomposition
   if (ctx.task.decomposedIntoTaskIds) return null; // already decomposed once — never do it twice
-  const criteria = listAcceptanceCriteriaForProject(db, ctx.task.projectId).filter((c) => c.category !== "deferred");
+  const scope = ctx.task.workPackage ? (JSON.parse(ctx.task.workPackage) as { criterionKeys: string[] }) : null;
+  const allCriteria = listAcceptanceCriteriaForProject(db, ctx.task.projectId).filter((c) => c.category !== "deferred");
+  // A work package decomposing further must only ever re-split its OWN
+  // already-narrowed criterion subset — re-reading every project
+  // criterion here would silently widen its scope back out, ignoring
+  // the split that already happened one level up.
+  const criteria = scope ? allCriteria.filter((c) => scope.criterionKeys.includes(c.criterionKey)) : allCriteria;
   const plan = planDecomposition(ctx.role, ctx.baseContext, criteria, ctx.ceilingTokens);
   if (!plan) return null;
   return executeDecomposition(db, { task: ctx.task, role: ctx.role, plan });
