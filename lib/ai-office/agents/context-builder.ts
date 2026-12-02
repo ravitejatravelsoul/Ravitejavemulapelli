@@ -60,8 +60,21 @@ async function buildRemediationContext(
   // presenting them as "unresolved issues" would only distract the model
   // and spend tokens. Only real task/deliverable failures are remediation
   // input — infrastructure failures stay in the failures table and events.
+  //
+  // Real incident, Scenario D work packages (2026-12-02): without the
+  // "context did not fit" exclusion, this failure reason — unlike every
+  // other one here — grows monotonically on its own: each attempt's own
+  // failure text gets fed back into the NEXT attempt's remediation
+  // context, which can only make that attempt's context bigger still,
+  // a real, observed feedback loop (9271 -> 9440 -> 9505 -> 9570
+  // estimated tokens across four real, consecutive attempts). Never a
+  // product defect, exactly like a model-availability failure.
   const failures = listUnresolvedFailures(db, task.projectId).filter(
-    (f) => f.taskId === task.id && !isOperationalFailureReason(f.reason) && !/^No eligible free model/i.test(f.reason),
+    (f) =>
+      f.taskId === task.id &&
+      !isOperationalFailureReason(f.reason) &&
+      !/^No eligible free model/i.test(f.reason) &&
+      !/^This task's own required context did not fit/.test(f.reason),
   );
   // Raw review/log output (e.g. a Playwright call log with terminal colour
   // codes and a retry loop) is compacted deterministically — the primary

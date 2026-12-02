@@ -146,10 +146,16 @@ describe("QA failure → developer remediation → QA retest (real workspace, re
     });
   });
 
-  test("infrastructure failures (413/429/no eligible model) are never presented to the developer as issues to fix", async () => {
+  test("infrastructure failures (413/429/no eligible model/context too large) are never presented to the developer as issues to fix", async () => {
     await withProject([["index.html", HTML], ["style.css", BROKEN_CSS], ["app.js", JS]], async ({ t, projectId, taskId }) => {
       recordFailure(t.db, { projectId, taskId, reason: 'Operational: groq responded with HTTP 413 (rate_limit_exceeded) for model "m".' });
       recordFailure(t.db, { projectId, taskId, reason: "No eligible free model is currently enabled/healthy for capability CODING (checked every configured free provider's registry)." });
+      // Real incident, Scenario D work packages (2026-12-02): without
+      // excluding this one too, a "context too large" failure fed its
+      // own text back into the next attempt's remediation context —
+      // the one failure reason here that, left included, could only
+      // ever grow the context further on every subsequent attempt.
+      recordFailure(t.db, { projectId, taskId, reason: "This task's own required context did not fit any free-tier route's token budget, and splitting it into smaller work packages did not apply or did not help either." });
       recordFailure(t.db, { projectId, taskId, reason: "The hidden overlay intercepts clicks." });
       const ctx = await buildTaskContext(t.db, (await import("../../domain/tasks.ts")).getTask(t.db, taskId)!, getAgentRole(t.db, "frontend-developer")!, { attemptNumber: 2 });
       assert.deepEqual(ctx.remediationContext!.failingChecks, ["The hidden overlay intercepts clicks."]);
