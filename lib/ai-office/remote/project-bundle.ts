@@ -56,6 +56,7 @@ export const PROJECT_SCOPED_TABLES = [
   "office_incidents",
   "semantic_repair_plans",
   "model_routing_decisions",
+  "acceptance_criteria",
 ] as const;
 
 export type ProjectScopedTable = (typeof PROJECT_SCOPED_TABLES)[number];

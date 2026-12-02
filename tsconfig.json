@@ -37,7 +37,19 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next-e2e/types/**/*.ts",
-    ".next-e2e/dev/types/**/*.ts"
+    ".next-e2e/dev/types/**/*.ts",
+    ".next-e2e-world/types/**/*.ts",
+    ".next-e2e-world/dev/types/**/*.ts",
+    ".next-e2e-living/types/**/*.ts",
+    ".next-e2e-living/dev/types/**/*.ts",
+    ".next-e2e-assign/types/**/*.ts",
+    ".next-e2e-assign/dev/types/**/*.ts",
+    ".next-e2e-limited/types/**/*.ts",
+    ".next-e2e-limited/dev/types/**/*.ts",
+    ".next-e2e-hq/types/**/*.ts",
+    ".next-e2e-hq/dev/types/**/*.ts",
+    ".next-e2e-conversation/types/**/*.ts",
+    ".next-e2e-conversation/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
