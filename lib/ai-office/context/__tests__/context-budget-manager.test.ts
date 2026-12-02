@@ -136,6 +136,73 @@ describe("optimizeContextForPaidCall", () => {
     });
   });
 
+  // Real incident #2, Scenario D (2026-12-02, found via the real
+  // decision-time telemetry trace this exact assignment asked for): a
+  // real work package's own context selected exactly 5 real files —
+  // already FEWER than CODING's own default maxFiles (12), so halving
+  // that default (12 -> 6) was a complete no-op (6 >= 5, the real
+  // selection), and the old code read that single ineffective step as
+  // proof nothing more could be dropped, never trying smaller caps
+  // (2, 1, 0) that would have actually helped. This reproduces that
+  // exact shape: fewer real files than half the capability default,
+  // still estimating over a tight ceiling.
+  test("file exclusion keeps making real progress even when the current file count is already well below the capability's own default maxFiles (2026-12-02)", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const { project } = setupProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend" });
+      const role = getAgentRole(t.db, "backend-developer")!;
+
+      const realFiles = ["package.json", "app.js", "server.js", "index.html", "styles.css"];
+      for (const path of realFiles) {
+        const content = `// real generated content for ${path}\n`.repeat(600);
+        await writeFile(project.id, path, content);
+        upsertWorkspaceFileRecord(t.db, { projectId: project.id, path, sizeBytes: content.length, roleId: "backend-developer", taskId: task.id });
+      }
+      assert.ok(realFiles.length < getCapabilityContextBudget("CODING").maxFiles, "this real incident specifically needs fewer files than the capability default, or it never reproduces the no-op-halving bug");
+
+      const context = await buildTaskContext(t.db, task, role, { attemptNumber: 1 });
+      const tight = await optimizeContextForPaidCall({ db: t.db, capability: "CODING", role, task, context, inputTokenCeiling: 3000 });
+      assert.ok(tight.ok, `must still converge by dropping files, even though 5 real files already sat below the capability's own default maxFiles of 12: ${JSON.stringify(!tight.ok ? tight.telemetry : null)}`);
+      if (!tight.ok) return;
+      assert.ok(tight.telemetry.estimatedInputTokens <= 3000);
+      assert.ok((tight.context.relevantFiles?.length ?? 0) < realFiles.length, "real progress must have been made — fewer files than the full real set");
+      t.close();
+    });
+  });
+
+  // Real incident #2's own companion guarantee: dropping files for size
+  // must never also drop the ONE file the reported failure is actually
+  // about — step (e) already refuses to truncate it; excluding it here
+  // instead would defeat that same guarantee through a different door.
+  test("the halving loop never excludes the file the reported failure names, even at the tightest ceilings", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const { project } = setupProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend" });
+      const role = getAgentRole(t.db, "backend-developer")!;
+
+      await writeFile(project.id, "server.js", "// the file the failure names\n".repeat(50));
+      upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "server.js", sizeBytes: 2000, roleId: "backend-developer", taskId: task.id });
+      for (let i = 0; i < 4; i++) {
+        const path = `irrelevant-${i}.txt`;
+        await writeFile(project.id, path, `irrelevant filler ${i} `.repeat(300));
+        upsertWorkspaceFileRecord(t.db, { projectId: project.id, path, sizeBytes: 9000, roleId: null, taskId: null });
+      }
+      recordFailure(t.db, { projectId: project.id, taskId: task.id, reason: "server.js throws an exception on startup." });
+
+      const context = await buildTaskContext(t.db, task, role, { attemptNumber: 2 });
+      const tight = await optimizeContextForPaidCall({ db: t.db, capability: "CODING", role, task, context, inputTokenCeiling: 2500 });
+      assert.ok(tight.ok, `must still converge: ${JSON.stringify(!tight.ok ? tight.telemetry : null)}`);
+      if (!tight.ok) return;
+      assert.ok(
+        (tight.context.relevantFiles ?? []).some((f) => f.path === "server.js"),
+        "the file the reported failure names must survive every halving step, never fully excluded",
+      );
+      t.close();
+    });
+  });
+
   test("duplicate decisions are deduplicated — summaries/history compaction (Part 6a)", async () => {
     const t = createTestDb();
     const { project } = setupProject(t);

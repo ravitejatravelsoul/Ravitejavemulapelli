@@ -174,7 +174,21 @@ describe("hidden-overlay defect is rejected before QA when a developer re-emits 
 
 describe("HTTP 413 (request too large) — never a health failure, never an identical retry", () => {
   async function bigProject<T>(fn: (ctx: { t: ReturnType<typeof createTestDb>; projectId: string; taskId: string; baseEstimate: number }) => Promise<T>) {
-    const files: Array<[string, string]> = [["index.html", HTML], ["style.css", BROKEN_CSS], ["app.js", JS]];
+    // Real incident, this exact assignment (2026-12-02): the shared
+    // HTML/JS fixture constants are tiny (a few hundred bytes) — once
+    // file exclusion correctly shrinks away the unrelated filler files
+    // (see context-budget-manager.ts's own fix), almost the ENTIRE
+    // remaining estimate is fixed prose overhead (instructions, schema,
+    // the authoritative request), not file content at all — so there
+    // was no real room left to shrink INTO between "all real files" and
+    // "critical file only," making this scenario unsatisfiable by
+    // construction regardless of the simulated limit. Padding
+    // index.html/app.js (never style.css, the one file the simulated
+    // failure names and which must never be excluded) with inert
+    // comments gives this test genuine shrinkable file content again.
+    const paddedHtml = `${HTML}\n<!-- ${"padding content for a real test fixture ".repeat(150)} -->`;
+    const paddedJs = `${JS}\n// ${"padding content for a real test fixture ".repeat(150)}`;
+    const files: Array<[string, string]> = [["index.html", paddedHtml], ["style.css", BROKEN_CSS], ["app.js", paddedJs]];
     for (let i = 0; i < 5; i++) files.push([`notes-${i}.txt`, `unrelated filler ${i} `.repeat(600)]);
     return withProject(files, async (ctx) => {
       recordFailure(ctx.t.db, { projectId: ctx.projectId, taskId: ctx.taskId, reason: "style.css: the hidden dialog still covers the page." });
@@ -193,7 +207,39 @@ describe("HTTP 413 (request too large) — never a health failure, never an iden
   test("a 413 triggers exactly one compact retry through the existing shrink order, then succeeds; the model's health is untouched", async () => {
     await bigProject(async ({ t, projectId, taskId, baseEstimate }) => {
       upsertModel(t.db, "groq", "coder", ["CODING"]);
-      const reportedLimit = Math.floor((baseEstimate * 0.7) / 0.85);
+      // Real incident, this exact assignment (2026-12-02): a fixed 0.7/0.85
+      // shrink ratio could land BELOW the genuinely minimal achievable size
+      // once the file-reported failure names (style.css here) is correctly
+      // never excluded (see context-budget-manager.ts's own "never remove
+      // critical context" guarantee, now properly enforced) — making this
+      // specific simulated 413 limit unsatisfiable by construction for a
+      // small fixture, not a real defect in the retry mechanism itself.
+      // Deriving the simulated limit from what's actually achievable keeps
+      // this test meaningful regardless of how small the fixture's own
+      // fixed overhead is.
+      // A trivially tiny probe ceiling (e.g. 1) would make the FINAL
+      // ok/burst check fail by definition regardless of how well
+      // shrinking worked — 2000 is deliberately below this fixture's
+      // own baseEstimate (comfortably forcing every non-critical file
+      // to be dropped) while staying above the true critical-file-only
+      // floor, so the probe both exercises real shrinking and still
+      // resolves ok:true.
+      const minimal = await optimizeContextForPaidCall({
+        db: t.db, role: getAgentRole(t.db, "frontend-developer")!,
+        task: (await import("../../domain/tasks.ts")).getTask(t.db, taskId)!,
+        context: await buildTaskContext(t.db, (await import("../../domain/tasks.ts")).getTask(t.db, taskId)!, getAgentRole(t.db, "frontend-developer")!, { attemptNumber: 2 }),
+        capability: "CODING", routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: 2000,
+      });
+      assert.ok(minimal.ok, "even the minimal achievable context (critical file only) must still fit under this probe ceiling — otherwise this scenario cannot be made satisfiable at all");
+      const minimalAchievable = minimal.ok ? minimal.telemetry.estimatedInputTokens : 0;
+      assert.ok(minimalAchievable < baseEstimate, "there must be real room to shrink into, or this fixture can't exercise a real compact retry at all");
+      // agent-runner.ts's own real retry ceiling is `floor(reportedLimit *
+      // FREE_REQUEST_FIT_RATIO)` (0.85, a real safety margin below
+      // whatever the provider reports) — dividing back by that same
+      // ratio here is what makes `reportedLimit` simulate a provider
+      // whose real retry ceiling lands just above the true achievable
+      // floor, not below it.
+      const reportedLimit = Math.ceil((minimalAchievable + 100) / 0.85);
       const sizes: number[] = [];
       let calls = 0;
       const result = await executeTask(t.db, taskId, {

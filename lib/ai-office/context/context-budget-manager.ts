@@ -224,9 +224,36 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
   // that depends on this function actually trying harder when asked to.
   // Bounded by the file count itself (each iteration strictly reduces
   // maxFiles or the loop ends), never unbounded.
+  //
+  // Real incident #2, Scenario D work packages (2026-12-02, found via
+  // the real decision-time telemetry trace this exact assignment asked
+  // for): halving `budget.maxFiles` (its own capability default — e.g.
+  // CODING's 12) rather than the ACTUAL current selection could still
+  // give up after exactly one no-op iteration: 5 real files selected
+  // (already below the default of 12, so the cap was never what
+  // limited them) halves to 6, which is still `>=` the real 5 already
+  // selected, so the old code read that single ineffective step as
+  // proof nothing more could be dropped and stopped — even though a
+  // SMALLER cap (2, then 1, then 0) absolutely would have dropped more.
+  // Halving the real current count instead guarantees genuine progress
+  // every single iteration, converging to 0 regardless of how that
+  // count compares to the capability's own static default. Never below
+  // the number of currently-selected files the reported failure itself
+  // names, though: step (e) just below deliberately never truncates
+  // such a file ("never remove critical context"), and excluding it
+  // here via maxFiles would silently defeat that guarantee the same
+  // way truncating it would — the model would be blind to the exact
+  // file it's meant to fix. `selectAndReadFiles` already ranks a
+  // failure-named file highly via its own `failingChecks` scoring, so
+  // flooring at that count (relying on that existing ranking to keep
+  // it selected) is sufficient, not a second, independent inclusion path.
+  const lowerFailures = failingChecks.map((f) => f.toLowerCase());
+  const isCriticalPath = (path: string) => lowerFailures.some((f) => f.includes(path.toLowerCase()));
   while (estimatedInputTokens > budget.targetEstimatedInputTokens && (workingContext.relevantFiles?.length ?? 0) > 0) {
-    const nextMaxFiles = Math.floor(budget.maxFiles > 1 ? budget.maxFiles / 2 : 0);
-    if (nextMaxFiles >= (workingContext.relevantFiles?.length ?? 0)) break; // no further reduction possible this way
+    const currentFiles = workingContext.relevantFiles ?? [];
+    const criticalCount = currentFiles.filter((f) => isCriticalPath(f.path)).length;
+    const nextMaxFiles = Math.max(Math.floor(currentFiles.length / 2), criticalCount);
+    if (nextMaxFiles >= currentFiles.length) break; // every remaining file is already critical, or halving made no real progress — nothing left this step may safely drop
     const tighterBudget: CapabilityContextBudget = { ...budget, maxFiles: nextMaxFiles };
     selection = await selectAndReadFiles(db, task.projectId, task.id, task.title, failingChecks, tighterBudget);
     workingContext = {
