@@ -202,6 +202,7 @@ function isOfficeLevelRejection(raw: unknown): boolean {
     "retryDriftBlocked",
     "workspaceIntegrityFailed",
     "zeroFileOperationsBlocked",
+    "zeroAcceptanceCriteriaBlocked",
     "intentConsistencyBlocked",
   ] as const;
   return flags.some((flag) => (raw as Record<string, unknown>)[flag] === true);
@@ -1934,6 +1935,44 @@ export async function executeTask(
     }
   }
 
+  // Fix incomplete acceptance/release gates (2026-12-01) — mirrors the
+  // zero-fileOperations gate directly above: a prompt INSTRUCTION alone
+  // is not enforcement. Real evidence from a live Scenario D run: a
+  // free 20B model twice produced a genuinely rich, detailed 20-item
+  // "requirements" artifact while returning a completely empty
+  // "acceptanceCriteria" array both times, despite the explicit
+  // instruction (structured-output-contract.ts) to list discrete,
+  // individually-checkable items there — proving this is not an
+  // output-token-budget problem (the prose alone was substantial), just
+  // an instruction the model didn't reliably follow. Converted to a
+  // normal SEMANTIC failure (never "Operational:") so it flows through
+  // the existing failure/retry/model-avoidance pipeline untouched — the
+  // SAME real mechanism that already forces a different model after a
+  // repeated identical failure (see modelsToAvoidOnRepeatedFailure) is
+  // the real fix here, not a new one. Scoped to product-owner only —
+  // every other role legitimately returns an empty array (see
+  // acceptanceCriterionSchema's docblock) — and to FREE_MULTI_MODEL
+  // specifically (not `usedRealProvider`'s broader ollama/Claude
+  // scope): dozens of pre-existing ollama-routing tests reuse
+  // "product-owner" as a generic GENERAL-capability placeholder role
+  // with fixtures that predate this field and have nothing to do with
+  // acceptance-criteria semantics; this feature's real motivation
+  // (Scenario B/C/D) is entirely on the free-routing path.
+  if (result.status === "SUCCEEDED" && isFreeRouting(project) && role.id === "product-owner" && (result.output.acceptanceCriteria ?? []).length === 0) {
+    result = {
+      status: "FAILED",
+      output: {
+        ...result.output,
+        failure: {
+          reason:
+            'product-owner returned a requirements artifact but did not provide any "acceptanceCriteria" — explicit, individually-checkable deliverables are required so QA and release readiness can verify every REQUIRED feature actually works, not only that the page loads.',
+        },
+      },
+      usage: result.usage,
+      raw: { zeroAcceptanceCriteriaBlocked: true },
+    };
+  }
+
   // Development deliverable contract, part 3 (deliverable integrity
   // gate follow-up) — even when fileOperations ARE present, the result
   // can still be broken in a mechanically-detectable way: a real
@@ -2195,8 +2234,23 @@ export async function executeTask(
   // criteria were never verified. Never fires for any other role, and
   // never fires when the project has no required criteria recorded
   // (an older project, or product-owner never ran this prompt version).
+  //
+  // Also never fires when a REAL browser verification
+  // (checkDeliverableIntentConsistency / runQABrowserVerification,
+  // `raw.realQaVerification`) already ran and passed: that step
+  // REPLACES whatever the model itself claimed in `testResults` with
+  // its own real, generic structural evidence (page loads, a real
+  // click changes real visible text, no console errors) — strictly
+  // MORE trustworthy than a model's own self-report, which is this
+  // backstop's entire reason for existing in the first place. This
+  // backstop exists for qa-agent self-reporting success with no real
+  // verification behind it at all (e.g. a backend-only task with no
+  // browser to check); it must never second-guess a real, passing
+  // browser run just because that run has no notion of this project's
+  // specific criterion keys.
+  const hadRealQaVerification = (result.raw as { realQaVerification?: boolean } | undefined)?.realQaVerification === true;
   const effectiveOutput =
-    role.id === "qa-agent" && result.status === "SUCCEEDED"
+    role.id === "qa-agent" && result.status === "SUCCEEDED" && !hadRealQaVerification
       ? applyRequiredCriteriaBackstop(db, project.id, result.output)
       : result.output;
   const effectiveStatus = effectiveOutput.failure ? "FAILED" : result.status;

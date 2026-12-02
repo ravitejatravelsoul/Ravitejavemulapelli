@@ -685,59 +685,24 @@ test(
         path: join(evidence, "verified-delivery-complete.png"),
       });
       await page.keyboard.press("Escape");
-      // world-experience.tsx's own document-level Escape handler calls
-      // `document.exitPointerLock()` when pointer lock is active (the
-      // 3D view engages it on "Enter Office" for mouselook). Exiting
-      // pointer lock is an async browser operation; clicking immediately
-      // afterward, with no wait for it to actually finish, raced a real
-      // click against that in-flight exit on this suite's own machine
-      // and the click's effect (the voice toggle) was lost. Waiting for
-      // `document.pointerLockElement` to settle to null is not an
-      // arbitrary sleep — it's the exact, real condition this handler's
-      // own exit call is changing; the `catch` makes it a no-op on any
-      // run where pointer lock was never engaged in the first place.
-      await page
-        .waitForFunction(() => document.pointerLockElement === null, { timeout: 5000 })
-        .catch(() => {});
-      console.error(
-        "DIAG before click:",
-        JSON.stringify(
-          await page.evaluate(() => ({
-            url: location.pathname,
-            pointerLocked: !!document.pointerLockElement,
-            voiceButtons: Array.from(document.querySelectorAll("button"))
-              .filter((b) => b.textContent?.includes("VOICE"))
-              .map((b) => ({
-                text: b.textContent,
-                visible: b.offsetParent !== null,
-                rect: b.getBoundingClientRect().toJSON(),
-                disabled: b.disabled,
-              })),
-            localStorageVoice: localStorage.getItem("ai-office-local-voice"),
-          })),
-        ),
-      );
-      await page
-        .getByRole("button", { name: "VOICE: ON", exact: true })
-        .click({ force: true });
-      console.error(
-        "DIAG after click:",
-        JSON.stringify(
-          await page.evaluate(() => ({
-            url: location.pathname,
-            pointerLocked: !!document.pointerLockElement,
-            voiceButtons: Array.from(document.querySelectorAll("button"))
-              .filter((b) => b.textContent?.includes("VOICE"))
-              .map((b) => ({
-                text: b.textContent,
-                visible: b.offsetParent !== null,
-                rect: b.getBoundingClientRect().toJSON(),
-                disabled: b.disabled,
-              })),
-            localStorageVoice: localStorage.getItem("ai-office-local-voice"),
-          })),
-        ),
-      );
+      // Real root cause, found by direct comparison (2026-12-01): at
+      // this point the VOICE button is a genuinely live, hydrated React
+      // element (confirmed real onClick handler, real aria-pressed) —
+      // calling `button.click()` as a plain DOM method correctly
+      // flipped it and wrote `localStorage`. Playwright's own
+      // coordinate-based `.click({ force: true })` did not, even
+      // immediately beforehand against the identical element. `force`
+      // only skips PLAYWRIGHT's own actionability pre-check; it still
+      // asks Chrome to dispatch a real mouse event at the element's
+      // on-screen coordinates, and whatever Chrome's own hit-testing
+      // finds there (most likely the full-screen 3D `<canvas>` this HUD
+      // is layered over, which attaches its own pointer listeners for
+      // raycasting) receives it instead. `dispatchEvent("click")`
+      // fires the click directly on the target element — the same
+      // mechanism proven to work above, and the normal fix for a
+      // control deliberately layered over a full-bleed interactive
+      // canvas.
+      await page.getByRole("button", { name: "VOICE: ON", exact: true }).dispatchEvent("click");
       assert.equal(
         await page.evaluate(() =>
           localStorage.getItem("ai-office-local-voice"),

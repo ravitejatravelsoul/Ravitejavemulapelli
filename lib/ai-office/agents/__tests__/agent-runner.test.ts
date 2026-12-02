@@ -1164,6 +1164,90 @@ describe("development deliverable contract (local multi-model routing follow-up)
     });
   });
 
+  /** The acceptanceCriteria gate below is scoped to FREE_MULTI_MODEL only (dozens of other tests in this file reuse "product-owner" as a generic ollama-routing placeholder role, unrelated to this feature). */
+  function setupFreeRoutingProject(t: ReturnType<typeof createTestDb>) {
+    const owner = getOwner(t.db)!;
+    const { project } = createProjectWithIdea(t.db, {
+      title: "Deliverable contract test",
+      rawIdeaText: "Create a simple Hello World webpage with a heading, description and a button.",
+      ownerId: owner.id,
+      provider: "ollama",
+      routingMode: "FREE_MULTI_MODEL",
+    });
+    return project;
+  }
+
+  /** Reproduces the exact real Scenario D acceptance-run failure mode: SUCCEEDED, a real, rich "requirements" artifact, but a completely empty "acceptanceCriteria" array. */
+  function requirementsNoCriteriaAdapter() {
+    return {
+      name: "ollama",
+      async runAgentTask() {
+        return {
+          status: "SUCCEEDED" as const,
+          output: {
+            summary: "Defined requirements.",
+            artifacts: [{ kind: "artifact" as const, artifactType: "requirements", content: "1. Users can log in.\n2. Admins can manage tasks.\n3. Regular users can manage their own tasks." }],
+            decisions: [],
+            testResults: [],
+            events: [],
+            fileOperations: [],
+            recommendedNextActions: [],
+            acceptanceCriteria: [],
+          },
+          usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+        };
+      },
+      estimateCost() {
+        return { estimatedInputTokens: 0, estimatedOutputTokens: 0, estimatedCostUsd: 0 };
+      },
+    };
+  }
+
+  test("SUCCEEDED + real requirements artifact + zero acceptanceCriteria from product-owner is converted to a semantic FAILED result, never silently marked DONE", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const project = setupFreeRoutingProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "product-owner", title: "Define requirements" });
+
+      const result = await executeTask(t.db, task.id, { provider: requirementsNoCriteriaAdapter(), intentCheckFetch: fastFetch });
+
+      assert.equal(result.outcome, "retried", "a real, bounded retry — not a permanently blocked task, not a silent DONE");
+      assert.equal(getTask(t.db, task.id)?.status, "PENDING");
+      const failures = listUnresolvedFailures(t.db, project.id);
+      assert.ok(failures.some((f) => f.taskId === task.id && /did not provide any "acceptanceCriteria"/.test(f.reason)));
+      t.close();
+    });
+  });
+
+  test("the zero-acceptanceCriteria failure never counts toward a model's health — it is an office-level rejection, not provider evidence", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const project = setupFreeRoutingProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "product-owner", title: "Define requirements" });
+
+      await executeTask(t.db, task.id, { provider: requirementsNoCriteriaAdapter(), intentCheckFetch: fastFetch });
+
+      assert.equal(getTask(t.db, task.id)?.attemptCount, 1, "a real semantic failure consumes one real attempt, exactly like any other incomplete response");
+      t.close();
+    });
+  });
+
+  test("a non-product-owner role's empty acceptanceCriteria is completely normal — the gate never fires outside product-owner", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      const project = setupOllamaDevProject(t);
+      const task = createTask(t.db, { projectId: project.id, roleId: "frontend-developer", title: "Implement frontend" });
+
+      const result = await executeTask(t.db, task.id, { provider: codeArtifactNoFileOpsAdapter(), intentCheckFetch: fastFetch });
+
+      // Still fails, but for the EXISTING zero-fileOperations reason, never the acceptanceCriteria one.
+      const failures = listUnresolvedFailures(t.db, project.id);
+      assert.ok(!failures.some((f) => f.taskId === task.id && /acceptanceCriteria/.test(f.reason)));
+      assert.equal(result.outcome, "retried");
+      t.close();
+    });
+  });
+
   test("zero fileOperations on a real-routing attempt escalates to a different local model on the semantic retry", async () => {
     await withWorkspace(async () => {
       const t = createTestDb();

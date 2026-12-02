@@ -44,6 +44,12 @@ const VALID_OUTPUT = {
   testResults: [],
   events: [],
   recommendedNextActions: [],
+  // "optional" (not "required"): this file tests routing/dispatch, not
+  // acceptance-criteria verification (which has its own dedicated
+  // tests) — satisfies agent-runner.ts's zeroAcceptanceCriteriaBlocked
+  // gate (product-owner must emit SOMETHING) without implying QA must
+  // produce matching per-criterion evidence it was never asked for.
+  acceptanceCriteria: [{ key: "placeholder", description: "Placeholder — this fixture is used for roles other than product-owner too.", category: "optional" }],
 };
 
 const VALID_ARCHITECTURE_OUTPUT = {

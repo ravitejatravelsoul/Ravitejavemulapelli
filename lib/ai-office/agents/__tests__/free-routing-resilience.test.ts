@@ -69,8 +69,21 @@ function validOutput(role: string, devFiles: Record<string, string>) {
   return {
     summary: `${role} done`,
     artifacts: [{ kind: "artifact", artifactType: ARTIFACT[role] ?? "requirements", content: `# ${role}\nDetails for ${role}.` }],
-    decisions: [], testResults: [], events: [], recommendedNextActions: [],
+    decisions: [], events: [], recommendedNextActions: [],
     fileOperations: role === "frontend-developer" ? Object.entries(devFiles).map(([path, content]) => ({ kind: "file-operation", action: "write", path, content })) : [],
+    // Required for product-owner on the real FREE_MULTI_MODEL path
+    // (agent-runner.ts's zeroAcceptanceCriteriaBlocked gate) — every
+    // other role's output legitimately omits this field. "optional"
+    // (not "required") deliberately: this whole file is a generic
+    // routing/fallback/telemetry harness, not an acceptance-criteria
+    // one (that mechanism has its own dedicated tests), and an
+    // "optional" item needs no QA evidence to satisfy
+    // checkAcceptanceCriteriaReadiness -- keeping this fixture's
+    // product-owner/qa-agent outputs honestly consistent with each
+    // other rather than fabricating per-criterion QA evidence a
+    // generic mock was never actually asked to produce.
+    acceptanceCriteria: role === "product-owner" ? [{ key: "add-note", description: "A person can add a note.", category: "optional" }] : [],
+    testResults: [],
   };
 }
 
