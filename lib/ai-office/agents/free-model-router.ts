@@ -46,6 +46,54 @@ function parseCapabilities(json: string): string[] {
 }
 
 /**
+ * Every hard eligibility gate `scoreModel` enforces, factored out so a
+ * real-time diagnostic trace (`explainFreeModelCandidates` below) can
+ * report WHY a specific candidate was excluded using the EXACT same
+ * logic `selectFreeModel` itself runs — never a second, independently
+ * maintained copy that could silently drift from the real decision.
+ * Returns the first reason this candidate is ineligible, or `null` once
+ * every hard gate has passed (scoring may proceed). Order matches the
+ * original inline checks exactly — unchanged behavior, just explained.
+ */
+function rejectionReason(row: ModelRegistryRow, input: SelectFreeModelInput, now: number): string | null {
+  const key = `${row.provider}:${row.modelId}`;
+  if (!row.enabled) return "disabled in the model registry";
+  if (!isFreeModelAllowed(row.provider, row.modelId)) return "not on the owner-confirmed free-tier allowlist (AI_OFFICE_*_FREE_TIER_CONFIRMED / *_FREE_MODELS env vars, or not an OpenRouter \":free\" route)";
+  if ((row.provider === "groq" || row.provider === "gemini" || row.provider === "openrouter") && !getFreeProviderConfig(row.provider).configured) {
+    return `provider "${row.provider}" has no API key configured in this environment`;
+  }
+  if (!row.freeTier) return "not marked freeTier in the registry";
+  if (!row.qualified) return "not benchmark-qualified";
+  if (row.health === "UNKNOWN") return "health UNKNOWN (never successfully health-checked)";
+  if (!["groq", "gemini", "openrouter", "ollama"].includes(row.provider)) return `provider "${row.provider}" is not in the supported free-routing list`;
+  if (input.avoid?.has(key)) return "excluded by this task's own repeated-failure avoid-set";
+  if (!parseCapabilities(row.capabilities).includes(input.capability)) return `missing required capability "${input.capability}"`;
+  if (input.requiredCapabilities?.some((c) => !parseCapabilities(row.capabilities).includes(c))) {
+    const missing = input.requiredCapabilities.filter((c) => !parseCapabilities(row.capabilities).includes(c));
+    return `missing required capabilit${missing.length === 1 ? "y" : "ies"}: ${missing.join(", ")}`;
+  }
+  if (input.requiredCapabilities?.includes("STRUCTURED_OUTPUT") && !row.structuredOutput) return "no native structured-output support";
+  // Three consecutive genuine operational failures trip the circuit
+  // breaker — but, unlike before, recordModelOutcome now sets a real,
+  // bounded, exponentially-backing-off `rateLimitedUntil` for this exact
+  // case (never for an auth/config failure, which keeps no cooldown at
+  // all and so stays excluded here forever, same as always). Once that
+  // cooldown passes, a single recovery probe is allowed through — not an
+  // unconditional reopen, since a genuine real success is still required
+  // to actually reset `recentFailureCount`/health back to normal.
+  if (row.recentFailureCount >= 3 && (!row.rateLimitedUntil || row.rateLimitedUntil > now)) {
+    return `circuit breaker tripped (recentFailureCount=${row.recentFailureCount}, no active cooldown to recover from)`;
+  }
+  if (row.health === "UNAVAILABLE" && row.rateLimitedUntil && row.rateLimitedUntil > now) return `health UNAVAILABLE, rate-limited until ${new Date(row.rateLimitedUntil).toISOString()}`;
+  if (row.health === "UNAVAILABLE" && !row.rateLimitedUntil) return "health UNAVAILABLE with no active cooldown to recover from";
+  if (row.rateLimitedUntil && row.rateLimitedUntil > now) return `rate-limited until ${new Date(row.rateLimitedUntil).toISOString()}`;
+  if (row.contextWindow && input.estimatedInputTokens && input.estimatedInputTokens + (input.estimatedOutputTokens ?? 0) > row.contextWindow) {
+    return `context window (${row.contextWindow}) too small for estimated input+output tokens (${input.estimatedInputTokens}+${input.estimatedOutputTokens ?? 0})`;
+  }
+  return null;
+}
+
+/**
  * Deterministic scoring — every factor the brief asks for
  * (capabilityMatch, benchmarkScore, health, structuredOutputReliability,
  * recentSuccessRate, latency, remainingQuota/rate-limit status,
@@ -57,27 +105,7 @@ function parseCapabilities(json: string): string[] {
  * being scored low.
  */
 function scoreModel(row: ModelRegistryRow, input: SelectFreeModelInput, now: number, recent: Array<{ status: string; structured: number }> = []): CandidateScore | null {
-  const key = `${row.provider}:${row.modelId}`;
-  if (!row.enabled || !isFreeModelAllowed(row.provider, row.modelId)) return null;
-  if ((row.provider === "groq" || row.provider === "gemini" || row.provider === "openrouter") && !getFreeProviderConfig(row.provider).configured) return null;
-  if (!row.freeTier || !row.qualified || row.health === "UNKNOWN") return null;
-  if (!["groq", "gemini", "openrouter", "ollama"].includes(row.provider)) return null;
-  if (input.avoid?.has(key)) return null;
-  if (!parseCapabilities(row.capabilities).includes(input.capability)) return null;
-  if (input.requiredCapabilities?.some((c) => !parseCapabilities(row.capabilities).includes(c))) return null;
-  if (input.requiredCapabilities?.includes("STRUCTURED_OUTPUT") && !row.structuredOutput) return null;
-  // Three consecutive genuine operational failures trip the circuit
-  // breaker — but, unlike before, recordModelOutcome now sets a real,
-  // bounded, exponentially-backing-off `rateLimitedUntil` for this exact
-  // case (never for an auth/config failure, which keeps no cooldown at
-  // all and so stays excluded here forever, same as always). Once that
-  // cooldown passes, a single recovery probe is allowed through — not an
-  // unconditional reopen, since a genuine real success is still required
-  // to actually reset `recentFailureCount`/health back to normal.
-  if (row.recentFailureCount >= 3 && (!row.rateLimitedUntil || row.rateLimitedUntil > now)) return null;
-  if (row.health === "UNAVAILABLE" && (!row.rateLimitedUntil || row.rateLimitedUntil > now)) return null;
-  if (row.rateLimitedUntil && row.rateLimitedUntil > now) return null;
-  if (row.contextWindow && input.estimatedInputTokens && input.estimatedInputTokens + (input.estimatedOutputTokens ?? 0) > row.contextWindow) return null;
+  if (rejectionReason(row, input, now) !== null) return null;
 
   const reasons: string[] = [`covers ${input.capability}`, `eligibility: ${getFreeEligibility(row.provider, row.modelId)}`];
   let score = 40; // capability-match baseline — every remaining candidate already cleared this gate
@@ -153,6 +181,35 @@ export function selectFreeModel(db: DatabaseSync, input: SelectFreeModelInput): 
     reason: `Highest deterministic score (${best.score.toFixed(1)}) among ${scored.length} eligible free model(s) for ${input.capability}: ${best.reasons.join(", ")}.`,
     candidates: scored,
   };
+}
+
+export interface CandidateEvaluation {
+  provider: string;
+  modelId: string;
+  eligible: boolean;
+  /** The specific rejection reason, or "eligible" when every gate passed. Never a prompt, token value, or secret — only provider/model identifiers and short, fixed diagnostic phrases built from fields already in the registry. */
+  reason: string;
+}
+
+/**
+ * Real-time diagnostic trace of EVERY model this office knows about and
+ * exactly why `selectFreeModel` would accept or reject each one for this
+ * exact input — reuses the identical `rejectionReason` gate logic
+ * `scoreModel` itself runs, so it can never report something different
+ * from what the real decision actually did. Unlike `selectFreeModel`,
+ * this queries every registry row (not just `enabledOnly`), so a fully
+ * disabled model still gets a real, visible reason instead of silently
+ * vanishing from the trace. Intended to be captured in the SAME
+ * transaction as a real "no eligible model" failure (see agent-runner.ts's
+ * call site) — true decision-time state, not a snapshot collected
+ * afterward from a separate read.
+ */
+export function explainFreeModelCandidates(db: DatabaseSync, input: SelectFreeModelInput): CandidateEvaluation[] {
+  const now = Date.now();
+  return listModelRegistryEntries(db).map((row) => {
+    const reason = !isProviderEnabled(db, row.provider) ? `provider "${row.provider}" is disabled office-wide` : rejectionReason(row, input, now);
+    return { provider: row.provider, modelId: row.modelId, eligible: reason === null, reason: reason ?? "eligible" };
+  });
 }
 
 /**

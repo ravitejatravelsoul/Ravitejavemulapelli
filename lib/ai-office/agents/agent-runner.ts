@@ -58,7 +58,7 @@ import { routeProvider } from "./provider-router.ts";
 import { ClaudeAdapter, isClaudeConfigured, isClaudeEnabledByConfig } from "../providers/claude/claude-adapter.ts";
 import { requiredCapabilitiesForTask, type TaskCapability } from "./free-model-capabilities.ts";
 import { z } from "zod";
-import { selectFreeModel, earliestFreeModelAvailability, type SelectFreeModelResult, type CandidateScore } from "./free-model-router.ts";
+import { selectFreeModel, earliestFreeModelAvailability, explainFreeModelCandidates, type SelectFreeModelResult, type CandidateScore } from "./free-model-router.ts";
 import { recordModelOutcome, recordRoutingDecision } from "../domain/model-registry.ts";
 import { createFreeProviderAdapter } from "../providers/free/free-adapter-factory.ts";
 import { optimizeContextForPaidCall } from "../context/context-budget-manager.ts";
@@ -1524,7 +1524,43 @@ export async function executeTask(
       }) : null;
     }
     if (!freeModelSelection) {
-      modelSelectionFailureReason = `No eligible free model is currently enabled/healthy for capability ${capability} (checked every configured free provider's registry — Groq/Gemini/OpenRouter/Ollama).`;
+      // Real gap closure (2026-12-02): this used to report the identical
+      // generic "no eligible model" message regardless of WHY
+      // freeModelSelection came back null — including the case where
+      // freeContext itself was never even .ok (context too large and
+      // decomposition didn't apply), which has nothing to do with model
+      // health/availability at all and was actively misleading anyone
+      // debugging a real routing failure from this message alone.
+      modelSelectionFailureReason = freeContext?.ok
+        ? `No eligible free model is currently enabled/healthy for capability ${capability} (checked every configured free provider's registry — Groq/Gemini/OpenRouter/Ollama).`
+        : `This task's own required context did not fit any free-tier route's token budget, and splitting it into smaller work packages did not apply or did not help either (see this task's own recorded failure history for specifics) — never an available-model problem.`;
+      // Real decision-time trace (2026-12-02, "model routing root cause"
+      // assignment) — captured in this SAME transaction, not an
+      // after-the-fact snapshot read later. Every prior "no eligible
+      // model" incident this session was only diagnosable by reading
+      // registry state MINUTES afterward, which (as that investigation
+      // found) does not reliably reflect what the real decision actually
+      // saw. Only recorded when freeContext.ok, since otherwise there is
+      // no meaningful per-model trace to take — the task never got far
+      // enough to ask "which model," only "does this fit at all."
+      if (freeContext?.ok) {
+        const candidates = explainFreeModelCandidates(db, {
+          capability, requiredCapabilities: freeCapabilities,
+          estimatedInputTokens: freeContext.telemetry.estimatedInputTokens,
+          estimatedOutputTokens: freeContext.allowedOutputTokens,
+        });
+        recordEvent(db, {
+          projectId: project.id,
+          type: "task.no_eligible_model_trace",
+          actor: "system",
+          payload: {
+            taskId: task.id, roleId: role.id, capability, requiredCapabilities: freeCapabilities,
+            estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedOutputTokens: freeContext.allowedOutputTokens,
+            avoidSetSize: repeatedFailureAvoid.size, avoidSet: Array.from(repeatedFailureAvoid),
+            candidates,
+          },
+        });
+      }
     } else {
       adapter = buildFreeProviderAdapter(
         { provider: freeModelSelection.provider, modelId: freeModelSelection.modelId },

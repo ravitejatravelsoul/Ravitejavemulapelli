@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createTestDb } from "../../db/test-helpers.ts";
 import { upsertModelRegistryEntry as rawUpsert, getModelRegistryEntry, recordModelHealthCheck, setModelEnabled, recordModelOutcome, setModelBenchmarkScore, setProviderEnabled, backfillStuckCircuitBreakers } from "../../domain/model-registry.ts";
-import { selectFreeModel } from "../free-model-router.ts";
+import { selectFreeModel, explainFreeModelCandidates } from "../free-model-router.ts";
 
 describe("selectFreeModel", () => {
   test("returns null when no model in the registry covers the required capability", () => {
@@ -168,3 +168,79 @@ function upsertModelRegistryEntry(...args: Parameters<typeof rawUpsert>) {
    t.close();
   }
  });
+
+/**
+ * Model routing root-cause diagnostics (2026-12-02 assignment) —
+ * `explainFreeModelCandidates` reuses `rejectionReason`, the exact same
+ * gate logic `scoreModel`/`selectFreeModel` run, so these tests also
+ * indirectly guard against the trace ever drifting from the real
+ * decision: each scenario asserts BOTH `selectFreeModel`'s real
+ * outcome and `explainFreeModelCandidates`' reported reason agree.
+ */
+describe("explainFreeModelCandidates", () => {
+  test("reports the real reason for every hard-gate rejection scenario, agreeing with selectFreeModel's own outcome", () => {
+    const t = createTestDb();
+    try {
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "wrong-capability", displayName: "x", capabilities: ["REVIEW"] });
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "disabled", displayName: "x", capabilities: ["CODING"] });
+      setModelEnabled(t.db, "groq", "disabled", false);
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "small-ctx", displayName: "x", capabilities: ["CODING"], contextWindow: 1000 });
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "rate-limited", displayName: "x", capabilities: ["CODING"] });
+      recordModelOutcome(t.db, "groq", "rate-limited", { succeeded: false, rateLimitedForMs: 60_000 });
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "eligible", displayName: "x", capabilities: ["CODING"] });
+
+      assert.equal(selectFreeModel(t.db, { capability: "CODING", estimatedInputTokens: 5000 })?.modelId, "eligible");
+
+      const trace = explainFreeModelCandidates(t.db, { capability: "CODING", estimatedInputTokens: 5000 });
+      const byId = new Map(trace.map((c) => [c.modelId, c]));
+
+      assert.equal(byId.get("wrong-capability")!.eligible, false);
+      assert.match(byId.get("wrong-capability")!.reason, /missing required capability/);
+
+      assert.equal(byId.get("disabled")!.eligible, false);
+      assert.match(byId.get("disabled")!.reason, /disabled/);
+
+      assert.equal(byId.get("small-ctx")!.eligible, false);
+      assert.match(byId.get("small-ctx")!.reason, /context window/);
+
+      assert.equal(byId.get("rate-limited")!.eligible, false);
+      assert.match(byId.get("rate-limited")!.reason, /rate-limited until/);
+      assert.match(byId.get("rate-limited")!.reason, /UNAVAILABLE/);
+
+      assert.equal(byId.get("eligible")!.eligible, true);
+      assert.equal(byId.get("eligible")!.reason, "eligible");
+    } finally {
+      t.close();
+    }
+  });
+
+  test("a provider disabled office-wide is reported with its own distinct reason, not a generic one", () => {
+    const t = createTestDb();
+    try {
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "m1", displayName: "x", capabilities: ["CODING"] });
+      setProviderEnabled(t.db, "groq", false);
+      const trace = explainFreeModelCandidates(t.db, { capability: "CODING" });
+      assert.equal(trace.length, 1);
+      assert.equal(trace[0]!.eligible, false);
+      assert.match(trace[0]!.reason, /disabled office-wide/);
+    } finally {
+      t.close();
+    }
+  });
+
+  test("a fully disabled model row still appears in the trace (unlike selectFreeModel's own candidate list, which omits it entirely)", () => {
+    const t = createTestDb();
+    try {
+      upsertModelRegistryEntry(t.db, { provider: "groq", modelId: "hidden", displayName: "x", capabilities: ["CODING"] });
+      setModelEnabled(t.db, "groq", "hidden", false);
+      const selection = selectFreeModel(t.db, { capability: "CODING" });
+      assert.equal(selection, null, "no real candidates — selectFreeModel's own list is empty");
+      const trace = explainFreeModelCandidates(t.db, { capability: "CODING" });
+      assert.equal(trace.length, 1, "but the diagnostic trace still reports the one disabled row and why");
+      assert.equal(trace[0]!.modelId, "hidden");
+      assert.equal(trace[0]!.eligible, false);
+    } finally {
+      t.close();
+    }
+  });
+});
