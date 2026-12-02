@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createTestDb } from "../../db/test-helpers.ts";
 import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea, updateProjectStatus } from "../../domain/projects.ts";
-import { createTask, createTaskWithDependencies, claimTask, updateTaskStatus } from "../../domain/tasks.ts";
+import { createTask, createTaskWithDependencies, claimTask, updateTaskStatus, markTaskDecomposed } from "../../domain/tasks.ts";
 import { createApproval } from "../../domain/project-outputs.ts";
 import { findEligibleTasks, hasAnyPendingTask } from "../eligibility.ts";
 
@@ -25,6 +25,28 @@ describe("findEligibleTasks", () => {
 
     const eligible = findEligibleTasks(t.db);
     assert.ok(eligible.some((e) => e.id === task.id));
+    t.close();
+  });
+
+  // Real incident, Scenario D (2026-12-02): a mutation script meant to
+  // retry a DIFFERENT task accidentally matched and reset an already-
+  // decomposed task's status back to PENDING (a real operator mistake,
+  // not a defect in the decomposition code itself) — this proved
+  // status alone was not a reliable enough guard: nothing stopped the
+  // runner from then re-claiming and re-executing a task permanently
+  // superseded by its own work packages.
+  test("a decomposed task is never eligible again, even if its status is somehow reset back to PENDING", () => {
+    const t = createTestDb();
+    const project = setupInProgressProject(t);
+    const task = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend" });
+    const wp1 = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend — part 1" });
+    const wp2 = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement backend — part 2" });
+    markTaskDecomposed(t.db, task.id, [wp1.id, wp2.id]);
+    assert.ok(!findEligibleTasks(t.db).some((e) => e.id === task.id), "decomposed and DONE — not eligible, as expected");
+
+    // Simulate exactly the real mistake: a status reset with no awareness of decomposedIntoTaskIds.
+    updateTaskStatus(t.db, task.id, "PENDING");
+    assert.ok(!findEligibleTasks(t.db).some((e) => e.id === task.id), "still never eligible — decomposedIntoTaskIds alone must block it regardless of status");
     t.close();
   });
 

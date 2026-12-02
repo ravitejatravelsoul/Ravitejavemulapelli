@@ -30,6 +30,16 @@ import type { TaskRow } from "../domain/tasks.ts";
  * - it has no unexpired lease (someone else — or a not-yet-expired
  *   earlier claim — already has it)
  * - every task it depends on is DONE
+ * - it has never been decomposed (`decomposedIntoTaskIds IS NULL`) —
+ *   real incident, Scenario D (2026-12-02): a task already split into
+ *   real work packages (task-decomposition.ts) is permanently
+ *   superseded by them; its downstream dependents are already rewired
+ *   to the LAST package, so re-running the original would duplicate
+ *   work at best and conflict with the packages' own writes at worst.
+ *   Status alone is not a reliable enough guard against this on its
+ *   own — a status reset (whether a genuine retry/reopen operation or
+ *   an operator mistake) must never make a decomposed task eligible
+ *   again regardless of what status it ends up with.
  *
  * Deliberately does **not** check retry ceilings — that's enforced at
  * failure time by AgentRunner (docs/ai-office/04-agent-architecture.md
@@ -45,6 +55,7 @@ export function findEligibleTasks(db: DatabaseSync, asOf: number = Date.now()): 
        JOIN projects p ON p.id = t.projectId
        WHERE t.status = 'PENDING'
          AND p.status = 'IN_PROGRESS'
+         AND t.decomposedIntoTaskIds IS NULL
          AND (t.leaseExpiresAt IS NULL OR t.leaseExpiresAt < ?)
          AND NOT EXISTS (
            SELECT 1 FROM approvals a
