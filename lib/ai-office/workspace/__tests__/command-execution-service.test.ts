@@ -23,14 +23,14 @@ describe("runCommand — allowlist and workspace preconditions", () => {
   test("rejects an executable not in the caller-supplied allowlist, without ever spawning it", async () => {
     await createWorkspace(PROJECT);
     await assert.rejects(
-      () => runCommand({ projectId: PROJECT, executable: "rm", args: ["-rf", "/"], allowedExecutables: ["node"], purpose: "test" }),
+      () => runCommand({ projectId: PROJECT, executable: "rm", args: ["-rf", "/"], allowedExecutables: ["node"], purpose: "test", sandbox: false }),
       CommandNotAllowedError,
     );
   });
 
   test("refuses to run against a project with no workspace yet", async () => {
     await assert.rejects(
-      () => runCommand({ projectId: "44444444-4444-4444-4444-444444444444", executable: "node", args: ["-e", "1"], allowedExecutables: ["node"], purpose: "test" }),
+      () => runCommand({ projectId: "44444444-4444-4444-4444-444444444444", executable: "node", args: ["-e", "1"], allowedExecutables: ["node"], purpose: "test", sandbox: false }),
       WorkspaceNotFoundError,
     );
   });
@@ -45,6 +45,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "console.log('hello from child')"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     assert.equal(result.exitCode, 0);
     assert.match(result.stdout, /hello from child/);
@@ -59,6 +60,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "console.error('oops'); process.exit(2)"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     assert.equal(result.exitCode, 2);
     assert.match(result.stderr, /oops/);
@@ -73,6 +75,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "console.log(process.argv[1])", dangerousArg],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     assert.equal(result.exitCode, 0);
     assert.ok(result.stdout.includes(dangerousArg), "the argument must arrive completely intact, not shell-expanded");
@@ -86,6 +89,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "console.log(process.cwd())"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     assert.ok(result.stdout.includes(PROJECT), "the child's cwd must be inside this project's own workspace directory");
   });
@@ -98,6 +102,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "setTimeout(() => {}, 60000)"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
       timeoutMs: 300,
     });
     assert.equal(result.timedOut, true);
@@ -111,6 +116,7 @@ describe("runCommand — no shell, real process behavior", () => {
       args: ["-e", "process.stdout.write('x'.repeat(2 * 1024 * 1024))"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     assert.equal(result.truncated, true);
     assert.ok(result.stdout.length <= 1024 * 1024, "captured output must never exceed the documented cap");
@@ -126,6 +132,7 @@ describe("runCommand — no shell, real process behavior", () => {
         args: ["-e", "console.log(JSON.stringify(process.env))"],
         allowedExecutables: [process.execPath],
         purpose: "test",
+      sandbox: false,
       });
       assert.ok(!result.stdout.includes("leak-me-not"), "an arbitrary env var from the host process must never reach the child");
     } finally {
@@ -150,14 +157,14 @@ describe("startManagedProcess — real full-stack execution support (Priority 0 
   test("rejects an executable not in the caller-supplied allowlist, without ever spawning it", async () => {
     await createWorkspace(PROJECT);
     assert.throws(
-      () => startManagedProcess({ projectId: PROJECT, executable: "rm", args: ["-rf", "/"], allowedExecutables: ["node"], purpose: "test" }),
+      () => startManagedProcess({ projectId: PROJECT, executable: "rm", args: ["-rf", "/"], allowedExecutables: ["node"], purpose: "test", sandbox: false }),
       CommandNotAllowedError,
     );
   });
 
   test("refuses to start against a project with no workspace yet", async () => {
     assert.throws(
-      () => startManagedProcess({ projectId: "55555555-5555-5555-5555-555555555555", executable: "node", args: ["-e", "1"], allowedExecutables: ["node"], purpose: "test" }),
+      () => startManagedProcess({ projectId: "55555555-5555-5555-5555-555555555555", executable: "node", args: ["-e", "1"], allowedExecutables: ["node"], purpose: "test", sandbox: false }),
       WorkspaceNotFoundError,
     );
   });
@@ -171,6 +178,7 @@ describe("startManagedProcess — real full-stack execution support (Priority 0 
       args: ["-e", "require('http').createServer((req,res)=>{res.end('alive')}).listen(Number(process.env.VERIFY_PORT),'127.0.0.1')"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
       env: { VERIFY_PORT: String(port) },
     });
 
@@ -205,6 +213,7 @@ describe("startManagedProcess — real full-stack execution support (Priority 0 
       args: ["-e", "process.exit(7)"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     for (let i = 0; i < 50 && !proc.hasExited(); i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal(proc.hasExited(), true);
@@ -219,6 +228,7 @@ describe("startManagedProcess — real full-stack execution support (Priority 0 
       args: ["-e", "process.exit(0)"],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     for (let i = 0; i < 50 && !proc.hasExited(); i++) await new Promise((r) => setTimeout(r, 50));
     await proc.stop();
@@ -235,6 +245,7 @@ describe("startManagedProcess — real full-stack execution support (Priority 0 
         args: ["-e", "console.log('MARKER:' + process.env.MY_CUSTOM_VAR + ':' + ('AI_OFFICE_TEST_SECRET_SENTINEL' in process.env)); setTimeout(() => {}, 5000)"],
         allowedExecutables: [process.execPath],
         purpose: "test",
+      sandbox: false,
         env: { MY_CUSTOM_VAR: "visible" },
       });
       for (let i = 0; i < 50 && !proc.getOutput().stdout.includes("MARKER:"); i++) await new Promise((r) => setTimeout(r, 50));

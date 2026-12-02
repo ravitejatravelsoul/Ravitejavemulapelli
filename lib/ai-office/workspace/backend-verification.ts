@@ -1,10 +1,8 @@
 import "server-only";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile, workspaceExists, getWorkspaceRootDir, createWorkspace, listFiles, writeFile } from "./workspace-service.ts";
 import { runCommand, startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
@@ -27,6 +25,8 @@ import { runCommand, startManagedProcess, type ManagedProcess } from "./command-
  * anything — it just avoids a character NODE_OPTIONS can't carry.
  */
 const NETWORK_GUARD_PRELOAD_PATH = fileURLToPath(new URL("./network-guard-preload.cjs", import.meta.url)).replace(/\\/g, "/");
+/** Where the preload file above is bind-mounted inside the sandbox container — the host path has no meaning in there, so NODE_OPTIONS must reference this fixed container path instead when sandboxed. */
+const SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH = "/opt/network-guard-preload.cjs";
 
 /**
  * Real full-stack execution, step 1 (Priority 0 #8) — until now, a
@@ -58,22 +58,22 @@ const NETWORK_GUARD_PRELOAD_PATH = fileURLToPath(new URL("./network-guard-preloa
  * additionally gets a real {"dbConnected": true|false} signal when the
  * product reports one.
  *
- * Disclosed, understood limitation — not something this claims to
- * solve: the spawned backend process (and `npm install` itself) has NO
- * outbound network restriction of its own. qa-browser-verification.ts's
- * network isolation only covers requests a BROWSER makes against the
- * static-served frontend; a real Node.js child process here could still
- * reach the public internet directly. The environment-level mitigations
- * that already apply are real (no host secret ever reaches this
- * process — see sanitizedEnv() in command-execution-service.ts — and in
- * production this always runs inside one ephemeral, single-tenant
- * GitHub Actions VM destroyed at the end of the job), but they are not
- * a network firewall. A genuine per-process network restriction would
- * need OS-level enforcement (e.g. a Linux network namespace or firewall
- * rule scoped to this child's own process tree) that this Node-based
- * command runner cannot provide on its own, and implementing one
- * requires care this change does not attempt — reported here rather
- * than silently left unstated or worked around unsafely.
+ * Real OS-level boundary (2026-12-02): both `npm install` and the
+ * started backend itself now always run with `sandbox: true` (see
+ * command-execution-service.ts's own docblock) — a real, disposable
+ * Docker container with ONLY this verification's own scratch workspace
+ * bind-mounted, nothing else of the host filesystem reachable, and
+ * bounded memory/cpu/pid limits. This closes the filesystem side of
+ * what used to be a disclosed, unresolved gap (see
+ * runtime-security.test.ts's real boundary test for the live canary-
+ * file proof). Outbound NETWORK access is a separate concern, covered
+ * by network-guard-preload.cjs (bind-mounted into the container at a
+ * fixed path — see SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH above)
+ * as defense-in-depth alongside Docker's own network namespace. If no
+ * real sandbox is available on whatever host this runs on (Docker
+ * absent or unreachable), `startVerifiedBackend` refuses to run
+ * unsandboxed and fails with a precise, reported reason instead —
+ * never a silent fallback to the old unconfined behavior.
  */
 
 export interface BackendVerificationResult {
@@ -86,25 +86,16 @@ export interface BackendVerificationResult {
 const INSTALL_TIMEOUT_MS = 120_000;
 
 /**
- * Resolves a way to invoke npm WITHOUT ever going through a shell — the
- * same "no shell, ever" invariant command-execution-service.ts's own
- * docblock establishes for everything it runs. On Windows, `npm` is a
- * `.cmd` shim that `child_process.spawn` cannot execute directly with
- * `shell: false` (it throws synchronously, before the process even
- * starts) — invoking npm's own JS CLI entry point through the real
- * `node.exe` already running this process sidesteps that completely,
- * with no change to the global no-shell execution policy anywhere else
- * in this codebase. Falls back to the plain "npm" executable name,
- * which already works correctly as-is on Linux/macOS — where this
- * office's own production worker actually runs (GitHub Actions'
- * `ubuntu-latest`) — if the expected file isn't found next to this
- * Node install.
+ * Both `npm install` and `npm start` now always run inside the real
+ * sandbox container (see this module's own docblock), whose image is
+ * always Linux regardless of the host OS — so the old Windows `.cmd`-
+ * shim workaround (resolving npm's own JS CLI entry point through this
+ * HOST process's `node.exe`, since `spawn(..., {shell:false})` can't
+ * exec a `.cmd` shim directly) no longer applies: a plain `"npm"` on
+ * `PATH` always works inside the container, exactly as it already did
+ * on the Linux/macOS hosts this ran on unsandboxed before.
  */
-function resolveNpmInvocation(): { executable: string; prefixArgs: string[] } {
-  const npmCli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-  if (existsSync(npmCli)) return { executable: process.execPath, prefixArgs: [npmCli] };
-  return { executable: "npm", prefixArgs: [] };
-}
+const NPM_EXECUTABLE = "npm";
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -265,12 +256,16 @@ async function startVerifiedBackend(
   // directory `npm install` uses by default, host-wide, for every
   // process — including this office engine's OWN `npm ci`). An
   // untrusted generated project's dependency tree has no business ever
-  // reading from or writing to that same persistent, cross-run cache
-  // at all — an isolated, per-verification cache directory (deleted
-  // alongside the rest of the scratch workspace) means a corrupted or
-  // malicious entry from one verification can never affect another
-  // verification, a later run, or the engine's own tooling.
-  const npmCacheDir = mkdtempSync(join(tmpdir(), "ai-office-backend-npm-cache-"));
+  // reading from or writing to that same persistent, cross-run cache at
+  // all. A fixed path *inside* the sandbox container (never a host
+  // path — passing the host's own `tmpdir()` string here would be a
+  // native Windows path on a Windows dev machine, meaningless to the
+  // Linux container actually running this) is already fully isolated
+  // and disposable: each verification gets its own fresh container with
+  // its own ephemeral `/tmp`, destroyed with it on `--rm`, so no two
+  // verifications — and never this engine's own tooling — can ever
+  // share or corrupt one another's cache.
+  const npmCacheDir = "/tmp/ai-office-backend-npm-cache";
 
   // Deliberately NOT --ignore-scripts: a legitimate generated backend
   // following this module's own DB_PATH/SQLite contract commonly depends
@@ -286,20 +281,15 @@ async function startVerifiedBackend(
   // job — never a long-lived or shared host. Outbound network access
   // from this install step (and from the started backend itself) is NOT
   // currently restricted; see this module's own docblock.
-  const npm = resolveNpmInvocation();
-  let install: Awaited<ReturnType<typeof runCommand>>;
-  try {
-    install = await runCommand({
-      projectId: scratchProjectId,
-      executable: npm.executable,
-      args: [...npm.prefixArgs, "install", "--no-audit", "--no-fund", "--cache", npmCacheDir],
-      allowedExecutables: [npm.executable],
-      purpose: "install backend dependencies for verification",
-      timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
-    });
-  } finally {
-    rmSync(npmCacheDir, { recursive: true, force: true });
-  }
+  const install = await runCommand({
+    projectId: scratchProjectId,
+    executable: NPM_EXECUTABLE,
+    args: ["install", "--no-audit", "--no-fund", "--cache", npmCacheDir],
+    allowedExecutables: [NPM_EXECUTABLE],
+    purpose: "install backend dependencies for verification",
+    timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
+    sandbox: true,
+  });
   if (install.exitCode !== 0) {
     cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `"npm install" failed (exit code ${install.exitCode ?? "unknown"}, timed out: ${install.timedOut}).`, {
@@ -309,30 +299,40 @@ async function startVerifiedBackend(
   }
 
   const port = await getFreePort();
-  const dbDir = mkdtempSync(join(tmpdir(), "ai-office-backend-db-"));
-  const dbPath = join(dbDir, "verification.sqlite");
+  // A per-run-unique path *inside* the sandbox container, not a host
+  // tmpdir — see the identical npmCacheDir rationale above. Each run's
+  // own fresh, disposable container already makes this collision-proof
+  // on its own, but a real per-run-unique path is still kept (never a
+  // single fixed name) so this stays true at the string level too, not
+  // just "true because nothing else happens to be running right now."
+  // Deliberately a plain template string, never `path.join`: this
+  // names a path the LINUX container will interpret, so it must always
+  // use forward slashes regardless of which OS this code runs on.
+  const dbDir = `/tmp/ai-office-backend-db-${randomUUID().slice(0, 8)}`;
+  const dbPath = `${dbDir}/verification.sqlite`;
 
   const proc = startManagedProcess({
     projectId: scratchProjectId,
-    executable: npm.executable,
-    args: [...npm.prefixArgs, "start"],
-    allowedExecutables: [npm.executable],
+    executable: NPM_EXECUTABLE,
+    args: ["start"],
+    allowedExecutables: [NPM_EXECUTABLE],
     purpose: "start backend for verification",
+    sandbox: true,
+    publishPorts: [port],
+    extraMounts: [{ hostPath: NETWORK_GUARD_PRELOAD_PATH, containerPath: SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH }],
     // A real, deterministic contract a generated backend can rely on:
     // bind to $PORT (never a hardcoded port, which would collide
     // across concurrent verifications), and use $DB_PATH for any
     // file-based database rather than a path it invents itself — see
     // this function's own docblock for why this DB is always
     // isolated and ephemeral. NODE_OPTIONS loads the real network
-    // isolation guard (network-guard-preload.cjs) into this process
-    // (and the grandchild `node server.js` npm spawns, which inherits
-    // it) BEFORE any of the generated backend's own code runs.
-    // Real bug found by this module's own real test: NODE_OPTIONS is
-    // split on whitespace (it is parsed independently of any shell),
-    // so a path containing spaces — this office's own real checkout
-    // directory, on a real machine, has them — breaks `--require`
-    // into multiple garbage tokens unless the path itself is quoted.
-    env: { PORT: String(port), DB_PATH: dbPath, NODE_ENV: "test", NODE_OPTIONS: `--require "${NETWORK_GUARD_PRELOAD_PATH}"` },
+    // isolation guard (network-guard-preload.cjs, bind-mounted above)
+    // into this process (and the grandchild `node server.js` npm
+    // spawns, which inherits it) BEFORE any of the generated backend's
+    // own code runs — now referencing its fixed in-container path, not
+    // this module's own host path, which has no meaning inside the
+    // sandbox.
+    env: { PORT: String(port), DB_PATH: dbPath, NODE_ENV: "test", NODE_OPTIONS: `--require "${SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH}"` },
   });
 
   const healthPath = options.healthPath ?? "/__office_health";

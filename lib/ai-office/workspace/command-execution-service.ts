@@ -1,5 +1,6 @@
 import "server-only";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { getWorkspaceRootDir, workspaceExists } from "./workspace-service.ts";
 
 /**
@@ -28,13 +29,122 @@ import { getWorkspaceRootDir, workspaceExists } from "./workspace-service.ts";
  *   couple of platform essentials) — never a copy of `process.env`, so
  *   no application secret (session keys, owner credentials, Ollama
  *   config) is ever reachable from generated code.
+ *
+ * Real gap closure (2026-12-02): everything above is a HOST-process
+ * guardrail — it narrows what the child is TOLD (args, env, cwd) but
+ * never what it can actually DO once running, since Node's `fs` module
+ * has no concept of "confined to a directory." `cwd` alone is exactly
+ * the "scratch directory... alone is not a sufficient security
+ * boundary" case: a generated script can still open an absolute path
+ * (`C:\Users\...\portfolio\.env.local`, `/etc/passwd`, a sibling
+ * project's workspace) or `..`-escape, and nothing here would stop it.
+ * `sandbox: true` (see `isDockerAvailable`/`buildDockerRunArgs` below)
+ * closes this for real, with a real OS boundary (Linux namespaces/
+ * cgroups via Docker — a bind mount of ONLY this one project's
+ * workspace directory, nothing else reachable), not another layer of
+ * the same kind of guardrail. `sandbox: false` keeps the exact
+ * pre-existing unsandboxed behavior this module always had — every
+ * real call site that executes a generated project's own code
+ * (currently just backend-verification.ts) MUST pass `sandbox: true`;
+ * `false` exists only for this module's own tests, which use a trusted
+ * local command (this process's own `node`) to verify the allowlist/
+ * env/timeout/output-cap mechanics in isolation from Docker's
+ * availability on whatever machine runs the suite.
  */
 
 export class CommandNotAllowedError extends Error {}
 export class WorkspaceNotFoundError extends Error {}
+/** Thrown by a `sandbox: true` call when no real OS-level execution boundary is available — never silently downgraded to unsandboxed execution. See this module's own docblock. */
+export class NoSafeExecutionBoundaryError extends Error {}
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024; // 1MB combined stdout+stderr
+const DOCKER_AVAILABILITY_CHECK_TIMEOUT_MS = 5_000;
+
+export interface SandboxConfig {
+  image: string;
+  memory: string;
+  cpus: string;
+  pidsLimit: string;
+}
+
+/** Env-overridable so a deployment can pin a different base image or tighter/looser resource limits without a code change — mirrors `getFreeTierConservativeInputCeiling()`'s pattern. */
+export function getSandboxConfig(): SandboxConfig {
+  return {
+    image: process.env.AI_OFFICE_SANDBOX_IMAGE || "node:24-bookworm-slim",
+    memory: process.env.AI_OFFICE_SANDBOX_MEMORY || "768m",
+    cpus: process.env.AI_OFFICE_SANDBOX_CPUS || "1",
+    pidsLimit: process.env.AI_OFFICE_SANDBOX_PIDS_LIMIT || "256",
+  };
+}
+
+/** A real, live check every time — never cached — since Docker's actual availability (daemon up, reachable) can change between calls and a stale "available" verdict would be exactly the silent-fallback failure mode this module must never have. */
+export function isDockerAvailable(): boolean {
+  try {
+    const result = spawnSync("docker", ["info"], { stdio: "ignore", timeout: DOCKER_AVAILABILITY_CHECK_TIMEOUT_MS, windowsHide: true });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Best-effort, idempotent teardown of a sandbox container by its assigned name — safe to call whether or not it still exists (e.g. a `--rm` container that already exited on its own). Never throws. */
+function removeSandboxContainer(name: string): void {
+  try {
+    spawnSync("docker", ["rm", "-f", name], { stdio: "ignore", timeout: 10_000, windowsHide: true });
+  } catch {
+    // best-effort only
+  }
+}
+
+/**
+ * The real OS-level boundary: a fresh, disposable container with ONLY
+ * this one project's workspace directory bind-mounted (as `/workspace`,
+ * also its cwd) — no other host path, env var, or secret is reachable
+ * from inside. `--user node` (the official node images' own built-in
+ * non-root account) avoids running as root-in-container; `--memory`/
+ * `--cpus`/`--pids-limit` bound a single generated process (or its own
+ * fork bomb) from exhausting the host. `publishPorts` is the one
+ * deliberate hole — a generated backend's own health check needs the
+ * HOST to reach a specific container port, so `-p 127.0.0.1:N:N` maps
+ * that exact port straight through on loopback only, keeping every
+ * existing host-side caller (`waitForHealth`'s `fetch`) unchanged.
+ */
+function buildDockerRunArgs(opts: {
+  containerName: string;
+  workspaceDir: string;
+  executable: string;
+  args: string[];
+  env: Record<string, string>;
+  publishPorts?: number[];
+  /** Additional single-file read-only mounts beyond the workspace itself — e.g. network-guard-preload.cjs, which must be reachable from inside the container at a fixed, known path since the host path NODE_OPTIONS would otherwise name doesn't exist in there. */
+  extraMounts?: Array<{ hostPath: string; containerPath: string }>;
+}): string[] {
+  const cfg = getSandboxConfig();
+  const dockerArgs = [
+    "run",
+    "--rm",
+    "--name",
+    opts.containerName,
+    "--memory",
+    cfg.memory,
+    "--cpus",
+    cfg.cpus,
+    "--pids-limit",
+    cfg.pidsLimit,
+    "--user",
+    "node",
+    "-v",
+    `${opts.workspaceDir}:/workspace:rw`,
+    "-w",
+    "/workspace",
+  ];
+  for (const mount of opts.extraMounts ?? []) dockerArgs.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
+  for (const [key, value] of Object.entries(opts.env)) dockerArgs.push("-e", `${key}=${value}`);
+  for (const port of opts.publishPorts ?? []) dockerArgs.push("-p", `127.0.0.1:${port}:${port}`);
+  dockerArgs.push(cfg.image, opts.executable, ...opts.args);
+  return dockerArgs;
+}
 
 /** Only the environment variables a well-behaved CLI tool genuinely needs to run at all — never a copy of process.env. */
 function sanitizedEnv(): Record<string, string> {
@@ -56,6 +166,15 @@ export interface RunCommandInput {
   timeoutMs?: number;
   /** A short human-readable reason, recorded for audit/debugging — not interpreted. */
   purpose: string;
+  /**
+   * Required, no default — forces every call site to make this choice
+   * visibly. `true` runs inside a real, disposable Docker container
+   * with only this project's workspace bind-mounted (see this module's
+   * own docblock); `false` keeps the original unsandboxed behavior and
+   * must only ever be used for this module's own tests, never for a
+   * real generated project's own code.
+   */
+  sandbox: boolean;
 }
 
 export interface RunCommandResult {
@@ -128,8 +247,22 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const startedAt = Date.now();
 
+  let sandboxContainerName: string | null = null;
+  if (input.sandbox) {
+    if (!isDockerAvailable()) {
+      throw new NoSafeExecutionBoundaryError(
+        `No real OS-level execution sandbox (Docker) is available on this host. Refusing to run "${input.executable}" against project ${input.projectId} unsandboxed (purpose: ${input.purpose}). Start Docker, or run this office from an environment where it's available (e.g. the GitHub Actions remote worker), and retry.`,
+      );
+    }
+    sandboxContainerName = `ai-office-${randomUUID()}`;
+  }
+
   return new Promise<RunCommandResult>((resolve) => {
-    const child = spawn(input.executable, input.args, {
+    const spawnExecutable = sandboxContainerName ? "docker" : input.executable;
+    const spawnArgs = sandboxContainerName
+      ? buildDockerRunArgs({ containerName: sandboxContainerName, workspaceDir: cwd, executable: input.executable, args: input.args, env: {} })
+      : input.args;
+    const child = spawn(spawnExecutable, spawnArgs, {
       cwd,
       shell: false,
       env: sanitizedEnv() as NodeJS.ProcessEnv,
@@ -144,6 +277,7 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
 
     const timer = setTimeout(() => {
       timedOut = true;
+      if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
       killProcessTree(child.pid, "SIGKILL");
     }, timeoutMs);
 
@@ -154,6 +288,10 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // Belt-and-suspenders: `--rm` already removes a normally-exited
+      // container, but this guarantees no orphan survives a crash or
+      // an error-path exit either — a no-op, idempotent call otherwise.
+      if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
       resolve({
         exitCode,
         signal,
@@ -207,6 +345,12 @@ export interface StartManagedProcessInput {
    * environment.
    */
   env?: Record<string, string>;
+  /** Same required, no-default choice as `RunCommandInput.sandbox` — see this module's own docblock. */
+  sandbox: boolean;
+  /** Sandboxed only: container ports the host must be able to reach (e.g. the port a generated backend binds to for health polling), published on `127.0.0.1` only. Ignored when `sandbox` is false — an unsandboxed child already shares the host's own network namespace. */
+  publishPorts?: number[];
+  /** Sandboxed only: additional single-file read-only mounts — see `buildDockerRunArgs`'s own docblock. Ignored when `sandbox` is false. */
+  extraMounts?: Array<{ hostPath: string; containerPath: string }>;
 }
 
 export interface ManagedProcess {
@@ -236,10 +380,33 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
   assertAllowedAndWorkspaceExists(input);
 
   const cwd = getWorkspaceRootDir(input.projectId);
-  const child = spawn(input.executable, input.args, {
+
+  let sandboxContainerName: string | null = null;
+  if (input.sandbox) {
+    if (!isDockerAvailable()) {
+      throw new NoSafeExecutionBoundaryError(
+        `No real OS-level execution sandbox (Docker) is available on this host. Refusing to start "${input.executable}" against project ${input.projectId} unsandboxed (purpose: ${input.purpose}). Start Docker, or run this office from an environment where it's available (e.g. the GitHub Actions remote worker), and retry.`,
+      );
+    }
+    sandboxContainerName = `ai-office-${randomUUID()}`;
+  }
+
+  const spawnExecutable = sandboxContainerName ? "docker" : input.executable;
+  const spawnArgs = sandboxContainerName
+    ? buildDockerRunArgs({
+        containerName: sandboxContainerName,
+        workspaceDir: cwd,
+        executable: input.executable,
+        args: input.args,
+        env: input.env ?? {},
+        publishPorts: input.publishPorts,
+        extraMounts: input.extraMounts,
+      })
+    : input.args;
+  const child = spawn(spawnExecutable, spawnArgs, {
     cwd,
     shell: false,
-    env: { ...sanitizedEnv(), ...input.env } as NodeJS.ProcessEnv,
+    env: sandboxContainerName ? (sanitizedEnv() as NodeJS.ProcessEnv) : ({ ...sanitizedEnv(), ...input.env } as NodeJS.ProcessEnv),
     windowsHide: true,
     detached: process.platform !== "win32",
   });
@@ -254,10 +421,14 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
   child.on("error", () => {
     exited = true;
     exitInfo = { exitCode: null, signal: null };
+    if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
   });
   child.on("exit", (code, signal) => {
     exited = true;
     exitInfo = { exitCode: code, signal };
+    // `--rm` already removes a normally-exited container; this is a
+    // belt-and-suspenders guarantee for a crash/error-path exit too.
+    if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
   });
 
   return {
@@ -268,6 +439,20 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
     stop: () =>
       new Promise<void>((resolve) => {
         if (exited) {
+          resolve();
+          return;
+        }
+        // Sandboxed: `docker stop` is the real, reliable way to tear
+        // down a container regardless of what the `docker run` client
+        // process on the host does when signaled — it is dockerd, not
+        // this client, that actually owns the container's process tree.
+        // `--time 5` gives the container's own PID 1 (npm, in practice)
+        // the same SIGTERM-then-grace-period dockerd already implements
+        // internally before it SIGKILLs; `removeSandboxContainer` after
+        // is the same belt-and-suspenders guarantee used everywhere else.
+        if (sandboxContainerName) {
+          spawnSync("docker", ["stop", "--time", "5", sandboxContainerName], { stdio: "ignore", timeout: 15_000, windowsHide: true });
+          removeSandboxContainer(sandboxContainerName);
           resolve();
           return;
         }

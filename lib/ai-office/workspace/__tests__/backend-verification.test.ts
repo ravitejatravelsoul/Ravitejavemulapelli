@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFile, createWorkspace, listFiles, getWorkspaceRootDir } from "../workspace-service.ts";
 import { runBackendVerification, runFullStackVerification } from "../backend-verification.ts";
+import { isDockerAvailable } from "../command-execution-service.ts";
 import { existsSync } from "node:fs";
 
 /**
@@ -16,7 +17,20 @@ import { existsSync } from "node:fs";
  * thing keeping `npm install` from needing real network access in this
  * test suite; the module itself places no such restriction on a real
  * generated project.
+ *
+ * Every real npm-install/npm-start test below always runs through the
+ * real sandbox (backend-verification.ts always passes `sandbox: true`
+ * now — see command-execution-service.ts's own docblock), so it needs
+ * real Docker. `DOCKER_SKIP` is a real, live check, not a simulation:
+ * these report "skipped" wherever Docker genuinely isn't available
+ * (true on this exact dev machine right now) and run for real wherever
+ * it is (confirmed via a live GitHub Actions run, where Docker ships by
+ * default). The four pure input-validation tests just above never reach
+ * `runCommand` at all, so they need no gate and always run everywhere.
  */
+const DOCKER_SKIP = isDockerAvailable()
+  ? false
+  : "Docker is not available on this machine — backend-verification.ts always runs sandboxed now, so this real test needs it. It runs for real wherever Docker is available (e.g. the GitHub Actions remote worker).";
 
 let workspaceRoot: string;
 
@@ -71,7 +85,7 @@ describe("runBackendVerification", () => {
     assert.match(result.summary, /"start" script/i);
   });
 
-  test("a real backend really starts via npm install + npm start, binds a real dynamic port, and answers a real HTTP request — then is fully torn down", async () => {
+  test("a real backend really starts via npm install + npm start, binds a real dynamic port, and answers a real HTTP request — then is fully torn down", { skip: DOCKER_SKIP }, async () => {
     const id = "real-backend-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(id, "server.js", WORKING_SERVER_JS);
@@ -86,7 +100,7 @@ describe("runBackendVerification", () => {
     await assert.rejects(() => fetch(`http://127.0.0.1:${result.details.port}/health`, { signal: AbortSignal.timeout(500) }));
   });
 
-  test("the backend's own DB_PATH env var points at a real, isolated, per-run scratch file — never a fixed or shared path", async () => {
+  test("the backend's own DB_PATH env var points at a real, isolated, per-run scratch file — never a fixed or shared path", { skip: DOCKER_SKIP }, async () => {
     const id = "db-path-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(id, "server.js", WORKING_SERVER_JS);
@@ -102,7 +116,7 @@ describe("runBackendVerification", () => {
     assert.notEqual(dbPathA, dbPathB, "each verification run must get its own isolated, ephemeral DB file — never a shared or fixed path");
   });
 
-  test("a backend that crashes immediately is reported as FAIL with the real exit code, not a timeout", async () => {
+  test("a backend that crashes immediately is reported as FAIL with the real exit code, not a timeout", { skip: DOCKER_SKIP }, async () => {
     const id = "crashing-backend-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node crash.js" } }));
     await writeFile(id, "crash.js", "console.error('boom'); process.exit(3);");
@@ -115,7 +129,7 @@ describe("runBackendVerification", () => {
     assert.match(String(result.details.stderr), /boom/);
   });
 
-  test("a backend that never binds its port is reported as FAIL with a startup-timeout reason, and is still cleanly stopped", async () => {
+  test("a backend that never binds its port is reported as FAIL with a startup-timeout reason, and is still cleanly stopped", { skip: DOCKER_SKIP }, async () => {
     const id = "hanging-backend-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node hang.js" } }));
     await writeFile(id, "hang.js", "setInterval(() => {}, 1000);"); // alive, never listens on anything
@@ -126,7 +140,7 @@ describe("runBackendVerification", () => {
     assert.match(result.summary, /never responded/i);
   });
 
-  test("defaults to GET /__office_health (the real required contract) and PASSes when the backend implements it, surfacing a real dbConnected signal", async () => {
+  test("defaults to GET /__office_health (the real required contract) and PASSes when the backend implements it, surfacing a real dbConnected signal", { skip: DOCKER_SKIP }, async () => {
     const id = "office-health-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(
@@ -149,7 +163,7 @@ describe("runBackendVerification", () => {
     assert.match(result.summary, /database connected/i);
   });
 
-  test("FAILs when the backend's own health check reports dbConnected: false — real, explicit evidence, not an inferred guess", async () => {
+  test("FAILs when the backend's own health check reports dbConnected: false — real, explicit evidence, not an inferred guess", { skip: DOCKER_SKIP }, async () => {
     const id = "db-disconnected-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(
@@ -168,7 +182,7 @@ describe("runBackendVerification", () => {
     assert.match(result.summary, /not connected to its database/i);
   });
 
-  test("retries past an initial non-2xx response from the health endpoint instead of failing immediately", async () => {
+  test("retries past an initial non-2xx response from the health endpoint instead of failing immediately", { skip: DOCKER_SKIP }, async () => {
     const id = "slow-ready-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(
@@ -199,7 +213,7 @@ describe("runBackendVerification", () => {
   // the real workspace this project's own files live in stays exactly
   // as it was — no node_modules, no package-lock.json — after a real
   // verification run.
-  test("npm install never pollutes the project's own real workspace directory — it runs in an isolated scratch copy", async () => {
+  test("npm install never pollutes the project's own real workspace directory — it runs in an isolated scratch copy", { skip: DOCKER_SKIP }, async () => {
     const id = "workspace-isolation-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(id, "server.js", WORKING_SERVER_JS);
@@ -223,7 +237,7 @@ describe("runBackendVerification", () => {
   // that this office engine's own tooling also uses. An isolated,
   // per-verification cache directory means a corrupted/malicious entry
   // from one verification run can never survive to affect another.
-  test("a real npm install succeeds using its own isolated, per-run cache directory (never the host's shared npm cache)", async () => {
+  test("a real npm install succeeds using its own isolated, per-run cache directory (never the host's shared npm cache)", { skip: DOCKER_SKIP }, async () => {
     const id = "npm-cache-isolation-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(id, "server.js", WORKING_SERVER_JS);
@@ -245,7 +259,7 @@ describe("runBackendVerification", () => {
    * needed), the same real failure shape as a generated project
    * depending on a typo'd/unpublished/deleted git-hosted package.
    */
-  test("a real npm install dependency-resolution failure is reported as FAIL with the real exit code, not a hang or a false PASS", async () => {
+  test("a real npm install dependency-resolution failure is reported as FAIL with the real exit code, not a hang or a false PASS", { skip: DOCKER_SKIP }, async () => {
     const id = "npm-install-failure-project";
     await writeFile(
       id,
@@ -311,7 +325,7 @@ http.createServer((req, res) => {
 }).listen(Number(process.env.PORT), '127.0.0.1');
 `;
 
-  test("the real frontend, opened in a real browser against the real running backend, round-trips a real API call end to end", async () => {
+  test("the real frontend, opened in a real browser against the real running backend, round-trips a real API call end to end", { skip: DOCKER_SKIP }, async () => {
     const id = "fullstack-greeter-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     await writeFile(id, "server.js", FULLSTACK_SERVER_JS);
@@ -323,7 +337,7 @@ http.createServer((req, res) => {
     assert.match(String(result.details.bodyTextAfter), /Hello from the real backend!/);
   });
 
-  test("FAILs, with a clear real root cause, when the frontend's button depends on an API route the backend never implements", async () => {
+  test("FAILs, with a clear real root cause, when the frontend's button depends on an API route the backend never implements", { skip: DOCKER_SKIP }, async () => {
     const id = "fullstack-missing-route-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
     // Same frontend, but the backend's /api/greet route is missing entirely (404) — a real integration defect, not a QA false positive.
@@ -342,7 +356,7 @@ http.createServer((req, res) => {
     assert.match(result.summary, /full-stack integration check failed/i);
   });
 
-  test("still reports a real backend-startup failure (never silently skips to the browser check) when the backend itself never comes up", async () => {
+  test("still reports a real backend-startup failure (never silently skips to the browser check) when the backend itself never comes up", { skip: DOCKER_SKIP }, async () => {
     const id = "fullstack-crash-project";
     await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node crash.js" } }));
     await writeFile(id, "crash.js", "process.exit(1);");
@@ -363,7 +377,7 @@ http.createServer((req, res) => {
 // (to a real loopback listener THIS TEST controls), and the attempt
 // must be blocked before it ever reaches that listener.
 describe("network isolation for the generated backend process itself", () => {
-  test("a generated backend's own fetch() to a loopback/internal target is blocked before it ever reaches a real listener there", async () => {
+  test("a generated backend's own fetch() to a loopback/internal target is blocked before it ever reaches a real listener there", { skip: DOCKER_SKIP }, async () => {
     const http = await import("node:http");
 
     let internalListenerHit = false;

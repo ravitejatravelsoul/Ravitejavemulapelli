@@ -14,6 +14,12 @@ import { listEventsForProject } from "../../domain/events.ts";
 import { listAiUsageForProject } from "../../domain/budget.ts";
 import { getProjectMemory } from "../../domain/project-memory.ts";
 import { executeTask } from "../agent-runner.ts";
+import { isDockerAvailable } from "../../workspace/command-execution-service.ts";
+
+/** See backend-verification.test.ts's own identical constant — these qa-agent tests exercise the exact same real npm-install/npm-start path, now always sandboxed. */
+const DOCKER_SKIP = isDockerAvailable()
+  ? false
+  : "Docker is not available on this machine — backend-verification.ts always runs sandboxed now, so this real test needs it. It runs for real wherever Docker is available (e.g. the GitHub Actions remote worker).";
 
 process.env.OFFICE_OWNER_EMAIL = "test-owner@example.invalid";
 process.env.OFFICE_OWNER_PASSWORD_HASH = "synthetic-test-salt:synthetic-test-hash-not-a-real-scrypt-output";
@@ -778,7 +784,7 @@ describe("real file materialization (Phase 8)", () => {
     });
   });
 
-  test("qa-agent for a backend-only (no browser deliverable) plan really starts the backend via runBackendVerification and marks it VERIFIED", async () => {
+  test("qa-agent for a backend-only (no browser deliverable) plan really starts the backend via runBackendVerification and marks it VERIFIED", { skip: DOCKER_SKIP }, async () => {
     await withWorkspace(async () => {
       const t = createTestDb();
       const { project } = setupProject(t);
@@ -816,7 +822,7 @@ describe("real file materialization (Phase 8)", () => {
     });
   });
 
-  test("qa-agent for a backend-only plan FAILs when the real backend never responds, and does not mark the workspace VERIFIED", async () => {
+  test("qa-agent for a backend-only plan FAILs when the real backend never responds, and does not mark the workspace VERIFIED", { skip: DOCKER_SKIP }, async () => {
     await withWorkspace(async () => {
       const t = createTestDb();
       const { project } = setupProject(t);
@@ -857,7 +863,7 @@ describe("real file materialization (Phase 8)", () => {
   // call failed identically to a genuinely broken button. This proves
   // the real, combined runFullStackVerification path actually exercises
   // the frontend-to-backend-to-database round trip together.
-  test("qa-agent for a full-stack (frontend + backend) plan really integrates them: the real browser click round-trips against the real running backend", async () => {
+  test("qa-agent for a full-stack (frontend + backend) plan really integrates them: the real browser click round-trips against the real running backend", { skip: DOCKER_SKIP }, async () => {
     await withWorkspace(async () => {
       const t = createTestDb();
       const { project } = setupProject(t);
@@ -922,7 +928,7 @@ describe("real file materialization (Phase 8)", () => {
   // — this proves only the frontend-developer task is reopened, and the
   // backend-developer task (whose real server already works) is left
   // completely untouched.
-  test("qa-agent for a full-stack plan reopens ONLY frontend-developer — never backend-developer too — when the backend already started fine and the failure is in the live browser check", async () => {
+  test("qa-agent for a full-stack plan reopens ONLY frontend-developer — never backend-developer too — when the backend already started fine and the failure is in the live browser check", { skip: DOCKER_SKIP }, async () => {
     await withWorkspace(async () => {
       const t = createTestDb();
       const { project } = setupProject(t);

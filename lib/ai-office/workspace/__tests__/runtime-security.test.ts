@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWorkspace, writeFile, readFile, resolveSafePath, WorkspacePathError } from "../workspace-service.ts";
-import { startManagedProcess } from "../command-execution-service.ts";
+import { startManagedProcess, isDockerAvailable } from "../command-execution-service.ts";
 
 /**
  * Real incident/gap-closure pass (2026-11-30, "Runtime security" /
@@ -44,6 +44,7 @@ test("a real spawned process can never see this office's own orchestration crede
       args: ["-e", `console.log('MARKER:' + [${checkExpr}].join(',')); setTimeout(() => {}, 3000)`],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     for (let i = 0; i < 50 && !proc.getOutput().stdout.includes("MARKER:"); i++) await new Promise((r) => setTimeout(r, 50));
     await proc.stop();
@@ -82,28 +83,16 @@ test("a generated backend's outbound network access is isolated (real SSRF block
 });
 
 /**
- * HONEST, DISCLOSED LIMITATION — not a passing security guarantee.
- * Unlike env-var credentials (never placed in the child's environment
- * at all) and cross-project access through this codebase's OWN read/
- * write helpers (resolveSafePath), a generated backend's own arbitrary
- * `fs.readFileSync`/`fs.readdirSync` calls are NOT confined to its
- * workspace directory at the OS level — there is no chroot, container,
- * or filesystem namespace around the spawned process, on either
- * Windows or the GitHub Actions Linux runner this always ultimately
- * executes on in production. This test proves that fact directly
- * (rather than silently asserting a guarantee that doesn't exist), so
- * it's recorded as a real, known, bounded risk: no secret ever lives
- * on that disk (credentials are stripped before the process even
- * starts, proven above), and in production this is always a single,
- * ephemeral GitHub Actions VM destroyed at the end of the job with no
- * other project's data ever present on it at the same time — but a
- * malicious backend COULD read other files that happen to be on that
- * same disk. Closing this fully would need OS-level sandboxing
- * (a Linux network/mount namespace, a container, or gVisor-style
- * isolation) — a real, larger infrastructure change, not something
- * this test suite can fix by itself.
+ * Baseline/control, kept deliberately — NOT the office's real security
+ * posture for untrusted code (see the real-boundary test below). Proves
+ * `sandbox: false` really is just a plain, unconfined spawn: no chroot,
+ * no container, no filesystem namespace. This primitive is retained
+ * only for this module's own internal tooling tests; every real call
+ * that executes a generated project's own code always passes
+ * `sandbox: true` (backend-verification.ts) and is covered by the real
+ * boundary test below instead.
  */
-test("DISCLOSED LIMITATION: a generated backend's own raw fs calls are not OS-sandboxed to its workspace (no secrets live on that disk, but this is not a filesystem jail)", async () => {
+test("CONTROL (sandbox: false — never used for real generated code): an unsandboxed process's raw fs calls are not confined to its workspace", async () => {
   const PROJECT = "security-fs-limitation-project";
   await createWorkspace(PROJECT);
   const outsideDir = mkdtempSync(join(tmpdir(), "ai-office-outside-workspace-"));
@@ -118,15 +107,64 @@ test("DISCLOSED LIMITATION: a generated backend's own raw fs calls are not OS-sa
       args: ["-e", `const fs=require('fs'); let out; try { out = fs.readFileSync(${JSON.stringify(outsideFile)}, 'utf8'); } catch (e) { out = 'ERROR:' + e.code; } console.log('MARKER:' + out); setTimeout(() => {}, 3000)`],
       allowedExecutables: [process.execPath],
       purpose: "test",
+      sandbox: false,
     });
     for (let i = 0; i < 50 && !proc.getOutput().stdout.includes("MARKER:"); i++) await new Promise((r) => setTimeout(r, 50));
     await proc.stop();
     assert.match(
       proc.getOutput().stdout,
       /MARKER:content outside any project workspace/,
-      "this documents the real, current gap: a spawned process's own raw fs access is not confined by this codebase at all, only by whatever the OS/user permissions already allow",
+      "the unsandboxed primitive is not confined by this codebase at all, only by whatever the OS/user permissions already allow — this is exactly why it must never be used for real generated code",
     );
   } finally {
     rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+/**
+ * The real boundary (2026-12-02 gap closure): the exact same canary-file
+ * attempt as the control above, but through `sandbox: true` — a real
+ * Docker container with ONLY this project's workspace bind-mounted (see
+ * command-execution-service.ts's own docblock). Proves the gap that
+ * test used to just disclose is now actually closed: the canary file,
+ * sitting right next to the workspace on the same real host disk, is
+ * genuinely unreachable from inside the sandboxed process. Skipped (not
+ * failed) when Docker isn't available on whatever machine runs this
+ * suite — real infrastructure-dependent coverage, not a simulation; it
+ * verifies for real wherever Docker is present (confirmed via a live
+ * GitHub Actions run — Docker ships by default on `ubuntu-latest`).
+ */
+test(
+  "REAL BOUNDARY (sandbox: true): a sandboxed process's raw fs calls cannot reach a real canary file that sits right outside its workspace",
+  { skip: isDockerAvailable() ? false : "Docker is not available on this machine — this real boundary cannot be verified here; it runs for real wherever Docker is available (e.g. the GitHub Actions remote worker)." },
+  async () => {
+    const PROJECT = "security-fs-sandbox-boundary-project";
+    await createWorkspace(PROJECT);
+    const outsideDir = mkdtempSync(join(tmpdir(), "ai-office-outside-workspace-"));
+    const outsideFile = join(outsideDir, "not-this-projects-file.txt");
+    try {
+      const fs = await import("node:fs/promises");
+      await fs.writeFile(outsideFile, "content outside any project workspace — a real canary secret");
+
+      const proc = startManagedProcess({
+        projectId: PROJECT,
+        executable: "node",
+        args: ["-e", `const fs=require('fs'); let out; try { out = fs.readFileSync(${JSON.stringify(outsideFile)}, 'utf8'); } catch (e) { out = 'ERROR:' + e.code; } console.log('MARKER:' + out); setTimeout(() => {}, 3000)`],
+        allowedExecutables: ["node"],
+        purpose: "test",
+        sandbox: true,
+      });
+      for (let i = 0; i < 100 && !proc.getOutput().stdout.includes("MARKER:"); i++) await new Promise((r) => setTimeout(r, 100));
+      await proc.stop();
+      const out = proc.getOutput();
+      assert.match(
+        out.stdout,
+        /MARKER:ERROR:ENOENT/,
+        `the sandboxed process must NOT be able to read the real canary file outside its workspace (got stdout=${JSON.stringify(out.stdout)}, stderr=${JSON.stringify(out.stderr.slice(-2000))})`,
+      );
+      assert.ok(!out.stdout.includes("a real canary secret"), "the canary's real content must never leak into the sandboxed process's output");
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  },
+);
