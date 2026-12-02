@@ -66,6 +66,49 @@ describe("planDecomposition — pure logic", () => {
     t.close();
   });
 
+  // Real incident, Scenario D (2026-12-02, found via the real decision-time
+  // telemetry trace this exact assignment asked for): a task whose
+  // workspace had already accumulated real files from an earlier partial
+  // attempt (package.json, app.js, server.js, index.html, styles.css —
+  // real content, ~10,428 estimated tokens with files included) could
+  // never decompose: every group's estimate echoed the SAME full,
+  // unshrunk file set, so even a 1-criterion-per-package split still
+  // "didn't fit" — even though a real dispatch of any resulting work
+  // package would go through optimizeContextForPaidCall's OWN real file
+  // shrinking independently, same as any other task. Large accumulated
+  // files must never block decomposition on their own.
+  test("a baseContext carrying large accumulated workspace files does not prevent decomposition — files are excluded from the planning estimate (they get independently shrunk at each work package's own real dispatch anyway)", () => {
+    const { t, role, baseContext } = setup();
+    const hugeFileContent = "const x = 1; // real generated code\n".repeat(2000); // comfortably bigger than the ceiling on its own
+    const contextWithRealFiles: TaskContext = {
+      ...baseContext,
+      relevantFiles: [
+        { path: "package.json", content: hugeFileContent },
+        { path: "app.js", content: hugeFileContent },
+        { path: "server.js", content: hugeFileContent },
+      ],
+      remediationContext: {
+        attemptNumber: 19,
+        failureReason: "a prior real failure",
+        failingChecks: ["a prior real failure"],
+        currentFiles: [
+          { path: "package.json", content: hugeFileContent },
+          { path: "app.js", content: hugeFileContent },
+          { path: "server.js", content: hugeFileContent },
+        ],
+        preserveRequirements: "Preserve everything already correct.",
+      },
+    };
+    const criteria = Array.from({ length: 4 }, (_, i) => ({
+      id: String(i), projectId: baseContext.projectId, taskId: null,
+      criterionKey: `criterion-${i}`, description: `A real, modestly-sized requirement (criterion ${i}).`,
+      category: "required" as const, createdAt: i,
+    }));
+    const plan = planDecomposition(role, contextWithRealFiles, criteria, 4000);
+    assert.ok(plan, "decomposition must succeed on the real non-file content alone, regardless of how much file content the workspace has accumulated");
+    t.close();
+  });
+
   test("returns null, never a forced/broken split, when even one criterion per package still doesn't fit", () => {
     const { t, role, baseContext } = setup();
     const criteria = [

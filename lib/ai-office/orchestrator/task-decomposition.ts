@@ -40,10 +40,38 @@ function instructionsFor(role: AgentRoleRow): string {
   return `Perform your assigned "${role.name}" responsibilities for this task.`;
 }
 
+/**
+ * Real incident (2026-12-02, Scenario D, found via the real decision-time
+ * telemetry trace this exact assignment asked for): `baseContext`'s own
+ * `relevantFiles`/`remediationContext.currentFiles` are whatever got
+ * selected BEFORE decomposition ever runs — unshrunk, since that's
+ * normally `optimizeContextForPaidCall`'s own job, done separately at
+ * every real dispatch (including each work package's own, later,
+ * independent dispatch). A real attempt whose workspace had already
+ * accumulated 5 real files (package.json, app.js, server.js,
+ * index.html, styles.css — a prior partial implementation) pushed
+ * `estimateForCriteria` well over budget on EVERY group, even a
+ * single-criterion one, since the exact same unshrunk file set got
+ * echoed into every group's estimate unchanged — `planDecomposition`
+ * correctly concluded nothing fits, even though a real dispatch of any
+ * resulting work package would have shrunk those same files down via
+ * the SAME mechanism every other real attempt already relies on.
+ * Files are therefore excluded from THIS feasibility estimate
+ * entirely — each work package's own later, real dispatch still goes
+ * through the full `executeTask` → `optimizeContextForPaidCall` path
+ * like any other task, and decides independently, elastically, how
+ * much (if any) file content actually fits. This estimate only needs
+ * to know whether the FIXED content that can never be shrunk (the
+ * criteria themselves, the authoritative request, architecture)
+ * fits — exactly the content this module's own docblock says never
+ * gets dropped.
+ */
 function estimateForCriteria(role: AgentRoleRow, baseContext: TaskContext, criteria: AcceptanceCriterionRow[]): number {
   const context: TaskContext = {
     ...baseContext,
     acceptanceCriteria: criteria.map((c) => ({ key: c.criterionKey, description: c.description, category: c.category })),
+    relevantFiles: [],
+    remediationContext: baseContext.remediationContext ? { ...baseContext.remediationContext, currentFiles: [] } : undefined,
   };
   return estimateTokens(buildPrompt({ role: role.id, instructions: instructionsFor(role), task: context }));
 }
