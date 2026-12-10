@@ -210,7 +210,9 @@ function buildPromptSections(input: AgentTaskInput) {
         `===== THIS IS WORK PACKAGE ${task.workPackageContext.index} OF ${task.workPackageContext.count} (not a failure correction — a planned continuation) =====`,
         "The original task was too large for one request and was split into sequential work packages. Earlier package(s) already implemented the OTHER acceptance criteria listed above this section was scoped away from — do not re-implement, redesign, or remove their work. The real, current files already in the workspace follow; extend/edit them incrementally for THIS package's own criteria only (listed in \"EXPLICIT ACCEPTANCE CRITERIA\" above) rather than rewriting the whole application from scratch. A later work package or QA will integrate everything.",
         "Real files currently in the project workspace from earlier work package(s):",
-        task.workPackageContext.currentFiles.map((f) => `--- ${f.path} ---\n${f.content}`).join("\n\n") || "(none yet)",
+        // File bodies already appear in the budgeted file/corrective section.
+        // Repeating them here bypassed shrink decisions and doubled requests.
+        task.workPackageContext.currentFiles.map((f) => f.path).join(", ") || "(no file bodies fit this request; preserve the existing workspace)",
         "",
       ]
     : [];

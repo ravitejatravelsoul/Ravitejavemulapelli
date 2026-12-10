@@ -5,7 +5,8 @@ import { rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile, workspaceExists, getWorkspaceRootDir, createWorkspace, listFiles, writeFile } from "./workspace-service.ts";
-import { runCommand, startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
+import { startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
+import { installBackendDependencies } from "./backend-dependencies.ts";
 
 /**
  * Real gap closure (2026-11-30): the generated backend's own `node`
@@ -265,7 +266,6 @@ async function startVerifiedBackend(
   // its own ephemeral `/tmp`, destroyed with it on `--rm`, so no two
   // verifications — and never this engine's own tooling — can ever
   // share or corrupt one another's cache.
-  const npmCacheDir = "/tmp/ai-office-backend-npm-cache";
 
   // Deliberately NOT --ignore-scripts: a legitimate generated backend
   // following this module's own DB_PATH/SQLite contract commonly depends
@@ -281,15 +281,7 @@ async function startVerifiedBackend(
   // job — never a long-lived or shared host. Outbound network access
   // from this install step (and from the started backend itself) is NOT
   // currently restricted; see this module's own docblock.
-  const install = await runCommand({
-    projectId: scratchProjectId,
-    executable: NPM_EXECUTABLE,
-    args: ["install", "--no-audit", "--no-fund", "--cache", npmCacheDir],
-    allowedExecutables: [NPM_EXECUTABLE],
-    purpose: "install backend dependencies for verification",
-    timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
-    sandbox: true,
-  });
+  const install = await installBackendDependencies(scratchProjectId, packageJson, options.installTimeoutMs ?? INSTALL_TIMEOUT_MS);
   if (install.exitCode !== 0) {
     cleanupScratchWorkspace(scratchProjectId);
     return finish("FAIL", `"npm install" failed (exit code ${install.exitCode ?? "unknown"}, timed out: ${install.timedOut}).`, {
@@ -334,6 +326,11 @@ async function startVerifiedBackend(
     // sandbox.
     env: { PORT: String(port), DB_PATH: dbPath, NODE_ENV: "test", NODE_OPTIONS: `--require "${SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH}"` },
   });
+
+  try { await proc.ready; } catch {
+    await proc.stop(); cleanupScratchWorkspace(scratchProjectId);
+    return finish("FAIL", "The isolated backend ingress could not bind its verification port.");
+  }
 
   const healthPath = options.healthPath ?? "/__office_health";
   const health = await waitForHealth(port, healthPath, options.startTimeoutMs ?? 20_000, proc);

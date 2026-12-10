@@ -71,6 +71,7 @@ function estimateForCriteria(role: AgentRoleRow, baseContext: TaskContext, crite
     ...baseContext,
     acceptanceCriteria: criteria.map((c) => ({ key: c.criterionKey, description: c.description, category: c.category })),
     relevantFiles: [],
+    workPackageContext: baseContext.workPackageContext ? { ...baseContext.workPackageContext, currentFiles: [] } : undefined,
     remediationContext: baseContext.remediationContext ? { ...baseContext.remediationContext, currentFiles: [] } : undefined,
   };
   return estimateTokens(buildPrompt({ role: role.id, instructions: instructionsFor(role), task: context }));

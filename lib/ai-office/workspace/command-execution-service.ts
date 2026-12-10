@@ -1,6 +1,8 @@
 import "server-only";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { openSandboxHttpProxy } from "./sandbox-http-proxy.ts";
 import { getWorkspaceRootDir, workspaceExists } from "./workspace-service.ts";
 
 /**
@@ -71,7 +73,7 @@ export interface SandboxConfig {
 /** Env-overridable so a deployment can pin a different base image or tighter/looser resource limits without a code change — mirrors `getFreeTierConservativeInputCeiling()`'s pattern. */
 export function getSandboxConfig(): SandboxConfig {
   return {
-    image: process.env.AI_OFFICE_SANDBOX_IMAGE || "node:24-bookworm-slim",
+    image: process.env.AI_OFFICE_SANDBOX_IMAGE || "node:24-bookworm",
     memory: process.env.AI_OFFICE_SANDBOX_MEMORY || "768m",
     cpus: process.env.AI_OFFICE_SANDBOX_CPUS || "1",
     pidsLimit: process.env.AI_OFFICE_SANDBOX_PIDS_LIMIT || "256",
@@ -116,6 +118,7 @@ function buildDockerRunArgs(opts: {
   executable: string;
   args: string[];
   env: Record<string, string>;
+  dependencyResolution?: boolean;
   publishPorts?: number[];
   /** Additional single-file read-only mounts beyond the workspace itself — e.g. network-guard-preload.cjs, which must be reachable from inside the container at a fixed, known path since the host path NODE_OPTIONS would otherwise name doesn't exist in there. */
   extraMounts?: Array<{ hostPath: string; containerPath: string }>;
@@ -133,7 +136,11 @@ function buildDockerRunArgs(opts: {
     "--pids-limit",
     cfg.pidsLimit,
     "--user",
-    "node",
+    process.getuid?.() ? `${process.getuid()}:${process.getgid?.() ?? process.getuid()}` : "1000:1000",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--network",
+    opts.dependencyResolution ? "bridge" : "none",
     "-v",
     `${opts.workspaceDir}:/workspace:rw`,
     "-w",
@@ -141,7 +148,7 @@ function buildDockerRunArgs(opts: {
   ];
   for (const mount of opts.extraMounts ?? []) dockerArgs.push("-v", `${mount.hostPath}:${mount.containerPath}:ro`);
   for (const [key, value] of Object.entries(opts.env)) dockerArgs.push("-e", `${key}=${value}`);
-  for (const port of opts.publishPorts ?? []) dockerArgs.push("-p", `127.0.0.1:${port}:${port}`);
+  if (opts.publishPorts?.length) dockerArgs.push("-v", `${fileURLToPath(new URL("./sandbox-http-bridge.cjs", import.meta.url))}:/opt/ai-office-http-bridge.cjs:ro`);
   dockerArgs.push(cfg.image, opts.executable, ...opts.args);
   return dockerArgs;
 }
@@ -175,6 +182,8 @@ export interface RunCommandInput {
    * real generated project's own code.
    */
   sandbox: boolean;
+  /** Trusted registry resolution only: npm scripts are forcibly disabled and no generated code is mounted. */
+  dependencyResolution?: boolean;
 }
 
 export interface RunCommandResult {
@@ -242,6 +251,11 @@ function assertAllowedAndWorkspaceExists(input: { projectId: string; executable:
 
 export async function runCommand(input: RunCommandInput): Promise<RunCommandResult> {
   assertAllowedAndWorkspaceExists(input);
+  if (input.dependencyResolution && (!input.sandbox || input.executable !== "npm" || JSON.stringify(input.args) !== JSON.stringify([
+    "install", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--cache", "/tmp/office-registry-cache",
+  ]))) {
+    throw new CommandNotAllowedError("Network-enabled dependency resolution requires sandboxed npm install --ignore-scripts.");
+  }
 
   const cwd = getWorkspaceRootDir(input.projectId);
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -260,7 +274,9 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
   return new Promise<RunCommandResult>((resolve) => {
     const spawnExecutable = sandboxContainerName ? "docker" : input.executable;
     const spawnArgs = sandboxContainerName
-      ? buildDockerRunArgs({ containerName: sandboxContainerName, workspaceDir: cwd, executable: input.executable, args: input.args, env: {} })
+      ? buildDockerRunArgs({ containerName: sandboxContainerName, workspaceDir: cwd, executable: input.executable, args: input.args,
+          dependencyResolution: input.dependencyResolution,
+          env: input.dependencyResolution ? { HOME: "/tmp", npm_config_ignore_scripts: "true", npm_config_git: "/nonexistent-git", npm_config_userconfig: "/dev/null", npm_config_registry: "https://registry.npmjs.org" } : { HOME: "/tmp" } })
       : input.args;
     const child = spawn(spawnExecutable, spawnArgs, {
       cwd,
@@ -354,6 +370,7 @@ export interface StartManagedProcessInput {
 }
 
 export interface ManagedProcess {
+  ready?: Promise<void>;
   readonly pid: number | undefined;
   /** Combined output captured so far — same cap/truncation policy as runCommand's. */
   getOutput(): { stdout: string; stderr: string; truncated: boolean };
@@ -398,7 +415,7 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
         workspaceDir: cwd,
         executable: input.executable,
         args: input.args,
-        env: input.env ?? {},
+        env: { HOME: "/tmp", ...input.env },
         publishPorts: input.publishPorts,
         extraMounts: input.extraMounts,
       })
@@ -411,6 +428,16 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
     detached: process.platform !== "win32",
   });
 
+  const proxies = sandboxContainerName ? (input.publishPorts ?? []).map(port => openSandboxHttpProxy(sandboxContainerName!, port, sanitizedEnv())) : [];
+  const ready = Promise.all(proxies.map(proxy => proxy.ready)).then(() => {});
+  void ready.catch(() => { if (sandboxContainerName) removeSandboxContainer(sandboxContainerName); });
+  let proxiesClosed = false;
+  const closeProxies = async () => {
+    if (proxiesClosed) return;
+    proxiesClosed = true;
+    await Promise.all(proxies.map(proxy => proxy.close()));
+  };
+
   const stdout = { value: "", truncated: false };
   const stderr = { value: "", truncated: false };
   let exited = false;
@@ -419,11 +446,13 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
   child.stdout?.on("data", (chunk: Buffer) => appendCapped(stdout, chunk));
   child.stderr?.on("data", (chunk: Buffer) => appendCapped(stderr, chunk));
   child.on("error", () => {
+    void closeProxies();
     exited = true;
     exitInfo = { exitCode: null, signal: null };
     if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
   });
   child.on("exit", (code, signal) => {
+    void closeProxies();
     exited = true;
     exitInfo = { exitCode: code, signal };
     // `--rm` already removes a normally-exited container; this is a
@@ -432,12 +461,14 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
   });
 
   return {
+    ready,
     pid: child.pid,
     getOutput: () => ({ stdout: stdout.value, stderr: stderr.value, truncated: stdout.truncated || stderr.truncated }),
     hasExited: () => exited,
     exitInfo: () => exitInfo,
-    stop: () =>
-      new Promise<void>((resolve) => {
+    stop: async () => {
+      await closeProxies();
+      return new Promise<void>((resolve) => {
         if (exited) {
           resolve();
           return;
@@ -476,6 +507,7 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
           resolve();
         });
         killProcessTree(child.pid, "SIGTERM");
-      }),
+      });
+    },
   };
 }

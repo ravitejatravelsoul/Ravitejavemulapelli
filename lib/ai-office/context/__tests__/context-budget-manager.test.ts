@@ -43,6 +43,28 @@ function setupProject(t: ReturnType<typeof createTestDb>) {
 }
 
 describe("optimizeContextForPaidCall", () => {
+  test("work-package continuation files obey the same shrink budget as every other file section", async () => {
+    await withWorkspace(async () => {
+      const t = createTestDb();
+      try {
+        const { project } = setupProject(t);
+        const task = createTask(t.db, { projectId: project.id, roleId: "backend-developer", title: "Implement next increment" });
+        const role = getAgentRole(t.db, task.roleId)!;
+        const content = "// existing implementation must survive in the workspace\n".repeat(2000);
+        await writeFile(project.id, "server.js", content);
+        upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "server.js", sizeBytes: content.length, roleId: role.id, taskId: task.id });
+        const context = { ...await buildTaskContext(t.db, task, role), workPackageContext: { index: 2, count: 2, currentFiles: [{ path: "server.js", content }] } };
+        const result = await optimizeContextForPaidCall({ db: t.db, task, role, context, capability: "CODING", routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: 4000 });
+        assert.equal(result.ok, true, result.telemetry.blockReason);
+        if (!result.ok) return;
+        assert.ok(result.telemetry.estimatedInputTokens <= 4000);
+        assert.deepEqual(result.context.workPackageContext?.currentFiles, result.context.relevantFiles);
+        assert.equal(result.context.authoritativeUserRequest, context.authoritativeUserRequest);
+        assert.equal(context.workPackageContext.currentFiles[0].content, content, "budgeting must not mutate original evidence");
+      } finally { t.close(); }
+    });
+  });
+
   test("relevance-selects only the files that matter, never the whole workspace (Part 2/5)", async () => {
     await withWorkspace(async () => {
       const t = createTestDb();

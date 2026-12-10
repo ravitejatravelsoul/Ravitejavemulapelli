@@ -170,6 +170,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
     // (and replacing) context-builder.ts's own `allowedInputs.includes
     // ("code")` gate, just capability-scoped instead of role-scoped.
     relevantFiles: selection.files,
+    workPackageContext: context.workPackageContext ? { ...context.workPackageContext, currentFiles: selection.files } : undefined,
     remediationContext: context.remediationContext
       ? {
           ...context.remediationContext,
@@ -259,6 +260,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
     workingContext = {
       ...workingContext,
       relevantFiles: selection.files,
+      workPackageContext: workingContext.workPackageContext ? { ...workingContext.workPackageContext, currentFiles: selection.files } : undefined,
       remediationContext: workingContext.remediationContext ? { ...workingContext.remediationContext, currentFiles: selection.files } : undefined,
     };
     shrinkStepsApplied.push(`reduced included files to the ${tighterBudget.maxFiles} most relevant`);
@@ -280,6 +282,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
       workingContext = {
         ...workingContext,
         relevantFiles: trimmedRelevant ?? workingContext.relevantFiles,
+        workPackageContext: workingContext.workPackageContext ? { ...workingContext.workPackageContext, currentFiles: trimmedRelevant ?? [] } : undefined,
         remediationContext: workingContext.remediationContext && trimmedCurrent ? { ...workingContext.remediationContext, currentFiles: trimmedCurrent } : workingContext.remediationContext,
       };
       shrinkStepsApplied.push("trimmed oversized file excerpts (excluding any file the reported failure names directly)");
