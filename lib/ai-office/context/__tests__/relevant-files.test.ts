@@ -7,6 +7,14 @@ function files(...paths: string[]): FileCandidate[] {
 }
 
 describe("selectRelevantFiles", () => {
+  test("API QA retains server source ahead of frontend dependency styling", () => {
+    const candidates = [
+      { path: "index.html", sizeBytes: 200, lastModifiedByTaskId: "frontend" },
+      { path: "styles.css", sizeBytes: 500, lastModifiedByTaskId: "frontend" },
+      { path: "server.js", sizeBytes: 12000, lastModifiedByTaskId: "backend" },
+    ];
+    assert.deepEqual(selectRelevantFiles({ files: candidates, taskId: "qa", taskTitle: "Test task creation POST /api/tasks", relatedTaskIds: ["frontend", "backend"], failingChecks: [], maxFiles: 1 }).selectedPaths, ["server.js"]);
+  });
   test("a file this exact task already wrote outranks everything else", () => {
     const candidates: FileCandidate[] = [
       { path: "index.html", sizeBytes: 500, lastModifiedByTaskId: null },

@@ -299,6 +299,15 @@ describe("runBackendVerification", () => {
 // the browser's own fetch() call could only ever fail. See
 // runFullStackVerification's own docblock for the full root cause.
 describe("runFullStackVerification", () => {
+  test("missing QA probes remain operational failures through full-stack wrapping", { skip: DOCKER_SKIP }, async () => {
+    const id = "missing-probe-classification";
+    await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
+    await writeFile(id, "server.js", `require('http').createServer((req,res)=>{if(req.url==='/__office_health'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,dbConnected:true}));return;}res.setHeader('content-type','text/html');res.end('<h1>Account</h1><p>Sign in to your account.</p>');}).listen(Number(process.env.PORT),'127.0.0.1');`);
+    const result = await runFullStackVerification(id, { criterionVerification: { criteria: [{ criterionKey: "login" }], claims: [] } });
+    assert.equal(result.status, "FAIL");
+    assert.match(result.summary, /^Operational:/);
+    assert.equal(result.details.failureLayer, "qa-evidence");
+  });
   const FULLSTACK_SERVER_JS = `
 const http = require('http');
 const INDEX_HTML = \`<!DOCTYPE html><html><head><title>Greeter</title></head><body>

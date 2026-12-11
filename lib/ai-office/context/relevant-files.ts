@@ -56,6 +56,9 @@ function scoreFile(file: FileCandidate, taskId: string, lowerTitle: string, lowe
   else if (file.lastModifiedByTaskId && relatedTaskIds.includes(file.lastModifiedByTaskId)) score += 75;
 
   const lowerPath = file.path.toLowerCase();
+  // API verification needs the actual server contract, even when a frontend
+  // dependency also touched a small HTML/CSS file. Size is not relevance.
+  if (/\bapi\b|\/api\/|\bbackend\b|\bserver\b/.test(lowerTitle) && /(?:^|\/)(?:server|api|backend)(?:[/.]|$)/.test(lowerPath)) score += 80;
 
   // A failure reason naming this file's exact filename is the single most
   // targeted signal a corrective attempt can have.

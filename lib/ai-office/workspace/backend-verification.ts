@@ -488,7 +488,7 @@ export async function runFullStackVerification(
     });
     return {
       status: browserResult.status,
-      summary: browserResult.status === "FAIL"
+        summary: browserResult.summary.startsWith("Operational:") ? browserResult.summary : browserResult.status === "FAIL"
         ? `Full-stack integration check failed: ${browserResult.summary}`
         : `Full-stack integration check passed: the real backend started, and the real frontend's browser interaction round-tripped successfully against it (${browserResult.summary})`,
       // Real incident, Scenario B acceptance run (2026-11-27): a review-

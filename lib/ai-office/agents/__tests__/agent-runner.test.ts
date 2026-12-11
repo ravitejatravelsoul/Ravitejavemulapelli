@@ -381,6 +381,31 @@ describe("budget gate (SIMULATED always authorized, LIVE refused — no adapter 
 });
 
 describe("execution timeout — a hung provider call cannot stall the office forever", () => {
+  test("malformed QA output never executes workspace code or reopens completed developers", async () => {
+    const t = createTestDb(), root = mkdtempSync(join(tmpdir(), "qa-protocol-failure-"));
+    const previousRoot = process.env.AI_OFFICE_WORKSPACES_ROOT;
+    process.env.AI_OFFICE_WORKSPACES_ROOT = root;
+    try {
+      const { project } = setupProject(t);
+      const dev = createTask(t.db, { projectId: project.id, roleId: "frontend-developer", title: "Build" });
+      updateTaskStatus(t.db, dev.id, "DONE");
+      await writeFile(project.id, "index.html", "<h1>Must not be verified on protocol failure</h1>");
+      const { task } = createTaskWithDependencies(t.db, { projectId: project.id, roleId: "qa-agent", title: "Verify", dependsOnTaskIds: [dev.id] });
+      const { malformedResult } = await import("../../providers/shared/structured-output-contract.ts");
+      const result = await executeTask(t.db, task.id, { provider: {
+        name: "simulated",
+        async runAgentTask() { return malformedResult("Operational: QA model output did not match the requested JSON schema."); },
+        estimateCost() { return { estimatedInputTokens: 0, estimatedOutputTokens: 0, estimatedCostUsd: 0 }; },
+      } });
+      assert.equal(result.outcome, "retried");
+      assert.equal(getTask(t.db, dev.id)!.status, "DONE");
+      assert.equal(listTestResultsForTask(t.db, task.id).length, 0, "no synthetic browser failure may replace the protocol failure");
+      assert.match(listUnresolvedFailures(t.db, project.id).find(f => f.taskId === task.id)!.reason, /^Operational: QA model output/);
+    } finally {
+      if (previousRoot === undefined) delete process.env.AI_OFFICE_WORKSPACES_ROOT; else process.env.AI_OFFICE_WORKSPACES_ROOT = previousRoot;
+      t.close(); rmSync(root, { recursive: true, force: true });
+    }
+  });
   /** Never resolves — the standard shape of a hung/misbehaving provider call. */
   const hangingAdapter = {
     name: "simulated",

@@ -2129,7 +2129,7 @@ export async function executeTask(
   // reason — the two deliverables are verified separately below and
   // combined, never silently skipped just because the other one exists.
   const projectPlannedBackendDeliverable = listTasksForProject(db, project.id).some((t) => t.roleId === "backend-developer");
-  if (role.id === "qa-agent" && workspaceExists(project.id) && (projectPlannedBrowserDeliverable || projectPlannedBackendDeliverable)) {
+  if (result.status === "SUCCEEDED" && role.id === "qa-agent" && workspaceExists(project.id) && (projectPlannedBrowserDeliverable || projectPlannedBackendDeliverable)) {
     // Dynamic import, not a top-level one — see qa-browser-verification.ts's
     // real `import { chromium } from "playwright"`. agent-runner.ts is
     // statically reachable from app/office/(protected)/page.tsx (via
@@ -2200,7 +2200,7 @@ export async function executeTask(
       const backendVerification = await runBackendVerification(project.id, { criterionVerification });
       verification = { ...backendVerification, targetUrl: "" };
       finalStatus = backendVerification.status;
-      finalSummary = backendVerification.status === "FAIL" ? `Backend verification failed: ${backendVerification.summary}` : backendVerification.summary;
+      finalSummary = backendVerification.status === "FAIL" && !isOperationalFailureReason(backendVerification.summary) ? `Backend verification failed: ${backendVerification.summary}` : backendVerification.summary;
       finalDetails = backendVerification.details;
       finalDurationMs = backendVerification.durationMs;
     }

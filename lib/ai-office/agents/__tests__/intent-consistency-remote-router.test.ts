@@ -10,6 +10,7 @@ import { createTask, createTaskAttempt, createAgentRunForAttempt, updateAgentRun
 import { listAiUsageForProject } from "../../domain/budget.ts";
 import { upsertModelRegistryEntry as rawUpsert, recordModelHealthCheck, setModelBenchmarkScore } from "../../domain/model-registry.ts";
 import { getWorkspace } from "../../domain/workspace.ts";
+import { recordAcceptanceCriterion } from "../../domain/acceptance-criteria.ts";
 import { writeFile, createWorkspace } from "../../workspace/workspace-service.ts";
 import { checkDeliverableIntentConsistency, executeTask } from "../agent-runner.ts";
 
@@ -351,12 +352,18 @@ describe("checkDeliverableIntentConsistency — REMOTE-SAFE (FREE_MULTI_MODEL pr
       await writeFile(project.id, "script.js", js);
       upsertReviewModel(t.db, "groq", "review-model");
       const qaTask = createTask(t.db, { projectId: project.id, roleId: "qa-agent", title: "Test frontend — Counter" });
+      t.db.prepare("UPDATE model_registry SET capabilities=? WHERE provider='groq' AND modelId='review-model'").run(JSON.stringify(["TEST_GENERATION", "REVIEW", "STRUCTURED_OUTPUT"]));
+      recordAcceptanceCriterion(t.db, { projectId: project.id, taskId: devTask.id, criterionKey: "increment", description: "Increment changes the counter", category: "required" });
 
       let ollamaCalled = false;
       const result = await executeTask(t.db, qaTask.id, {
         intentCheckFetch: (async () => { ollamaCalled = true; throw new Error("must never be called"); }) as unknown as typeof fetch,
-        freeProviderFetchImpl: guardedFetch((url) => {
-          if (url.includes("api.groq.com")) return groqChat({ consistent: true, reason: "The counter page matches the request." });
+        freeProviderFetchImpl: guardedFetch((url, init) => {
+          if (url.includes("api.groq.com")) {
+            const request = JSON.parse(String(init?.body));
+            if (request.max_tokens > 1024) return groqChat({ summary: "Probe the counter", testResults: [{ kind: "test-result", status: "PASS", summary: "Increment", details: { criterionKey: "increment", probe: { steps: [{ op: "click", selector: "#greet-button" }, { op: "expectText", selector: "#message", text: "1", exact: true }] } } }] });
+            return groqChat({ consistent: true, reason: "The counter page matches the request." });
+          }
           return jsonResponse({}, { ok: false, status: 404 });
         }),
       });

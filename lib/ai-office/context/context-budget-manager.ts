@@ -128,7 +128,7 @@ async function selectAndReadFiles(
     // remaining budget, so e.g. selecting index.html doesn't leave its
     // referenced script.js silently excluded.
     if (selectedSet.size >= budget.maxFiles) continue;
-    for (const ref of extractLocalReferences(content)) {
+    for (const ref of extractLocalReferences(content).sort((a, b) => Number(/\.css$/i.test(a)) - Number(/\.css$/i.test(b)))) {
       if (selectedSet.size >= budget.maxFiles) break;
       if (selectedSet.has(ref) || !excludedSet.has(ref)) continue; // not a real, currently-excluded candidate
       selectedSet.add(ref);

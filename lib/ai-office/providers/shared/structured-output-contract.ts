@@ -257,6 +257,7 @@ function buildPromptSections(input: AgentTaskInput) {
     input.role === "product-owner"
       ? 'In "acceptanceCriteria", list the product\'s real, discrete deliverables as individually-checkable items — never one vague summary item. For an idea describing multiple records/entities (e.g. "trips," "transactions," "tasks"), explicitly require create, edit/update, delete, and listing/filtering as SEPARATE items, not implied by a single "manage X" item — a product that can only create and never edit/delete is a common, real incomplete-implementation pattern this must catch. Category guide: "required" — the idea states or clearly implies it (e.g. "track expenses" requires add/edit/delete transactions and accurate totals; "plan a trip" requires multiple trips, multiple days, and editable destinations/dates, not one hardcoded example). "inferred" — a reasonable detail needed to make a required item genuinely usable that the idea did not spell out (e.g. input validation on numeric fields). "optional" — a nice-to-have the idea neither states nor implies is mandatory. "deferred" — something you are deliberately choosing to exclude from this delivery and saying so explicitly, never silently. Every "required" item must be real and independently verifiable by someone who did not write the code — not satisfiable by a single hardcoded example record.'
       : "",
+    input.role === "qa-agent" ? 'Each testResults item MUST include all envelope fields: {"kind":"test-result","status":"PASS","summary":"Criterion description","details":{"criterionKey":"exact required key","probe":{"steps":[{"op":"navigate","path":"/"},{"op":"expectText","selector":"h1","text":"actual heading"}]}}}. A probe is data nested under details, not an artifact or top-level field. Keep artifacts, decisions, events and fileOperations empty for QA.' : "",
     input.role === "qa-agent"
       ? 'For EVERY required acceptance criterion, propose a self-contained executable test in testResults with details: {"criterionKey":"exact key","probe":{"steps":[...]}}. The Office executes these steps in the real isolated application and records observed PASS/FAIL; your status is only a proposal. Never claim you already used tools. Supported steps: {"op":"navigate","path":"/"}, {"op":"fill","selector":"CSS selector","value":"text"}, {"op":"click","selector":"CSS selector"}, {"op":"select","selector":"CSS selector","value":"option value"}, {"op":"expectText","selector":"CSS selector","text":"expected substring","exact":false}, {"op":"expectCount","selector":"CSS selector","count":2}, {"op":"reload"}, {"op":"request","method":"POST","path":"/api/items","body":{"name":"{{runId}}"},"status":201,"save":{"id":"id"}}, {"op":"expectJson","path":"name","equals":"{{runId}}"}, {"op":"restartBackend"}. API paths must stay on this application. request supports optional headers and save maps variable names to JSON response paths; reuse values as {{id}} in later paths, bodies or headers. expectJson asserts against the last API response; empty path means the entire JSON value. Each probe needs real assertions; no JavaScript, shell or external URLs. Inspect actual source for selectors/routes/response shapes. Test two independent records for multi-record criteria, full create/read/update/delete, invalid inputs, permissions and persistence where required; restartBackend genuinely restarts the SAME isolated database. Emit one testResults entry per required criterion even when you predict a failure. Do not modify application files from QA. Missing probes and self-reported PASS cannot release a product.'
       : "",
@@ -370,16 +371,16 @@ export function malformedResult(reason: string): AgentTaskResult {
  * agent-runner.ts's `isOperationalFailureReason()` pattern-matches
  * these exact phrases to classify a failure as operational.
  */
-export function parseStructuredOutput(rawJsonText: string): { ok: true; output: StructuredAgentOutput } | { ok: false; reason: string } {
+export function parseStructuredOutput(rawJsonText: string): { ok: true; output: StructuredAgentOutput } | { ok: false; reason: string; validationIssues: Array<{ path: string; code: string }> } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJsonText);
   } catch {
-    return { ok: false, reason: "was not valid JSON." };
+    return { ok: false, reason: "was not valid JSON.", validationIssues: [{ path: "$", code: "invalid_json" }] };
   }
   const validated = structuredOutputSchema.safeParse(parsed);
   if (!validated.success) {
-    return { ok: false, reason: `did not match the expected structured shape: ${validated.error.message}` };
+    return { ok: false, reason: `did not match the expected structured shape: ${validated.error.message}`, validationIssues: validated.error.issues.slice(0, 8).map(issue => ({ path: issue.path.map(String).join("."), code: issue.code })) };
   }
   return { ok: true, output: validated.data };
 }

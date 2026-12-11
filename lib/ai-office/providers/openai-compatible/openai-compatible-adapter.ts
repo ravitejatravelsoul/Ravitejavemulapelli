@@ -249,6 +249,7 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
         if (typeof failed === "string" && failed.trim()) {
           const recovered = parseStructuredOutput(unfence(failed));
           evidence.strictJsonAndSchemaValid = recovered.ok;
+          if (!recovered.ok) evidence.validationIssues = recovered.validationIssues;
           if (recovered.ok) {
             return {
               status: recovered.output.failure ? "FAILED" : "SUCCEEDED",
@@ -277,7 +278,7 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
     const choice = body?.choices?.[0];
     // Persist only protocol metadata, never prompts, answers, hidden reasoning,
     // provider error messages, authorization headers, or failed_generation.
-    const responseDiagnostics = {
+    const responseDiagnostics: Record<string, unknown> = {
       httpStatus: response.status,
       requestId: safeIdentifier(response.headers?.get("x-request-id")),
       responseId: safeIdentifier(body?.id),
@@ -318,7 +319,10 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
       };
     }
     const parsed = parseStructuredOutput(content);
-    if (!parsed.ok) return fail(`model output ${parsed.reason}`);
+    if (!parsed.ok) {
+      responseDiagnostics.validationIssues = parsed.validationIssues;
+      return fail(`model output ${parsed.reason}`);
+    }
 
     return {
       status: parsed.output.failure ? "FAILED" : "SUCCEEDED",
