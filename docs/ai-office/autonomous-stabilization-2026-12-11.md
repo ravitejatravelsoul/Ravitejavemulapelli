@@ -1,0 +1,103 @@
+# Autonomous worker stabilization — ongoing acceptance
+
+This is an evidence log, not release approval. Production portfolio deployment
+and master merge are outside this recovery. Existing project state and attempt
+history are retained; no model health or qualification has been reset manually.
+
+## Routing and continuation
+
+The frozen Scenario D reproduction estimated 9,438 input tokens after excluding
+every relevant file: `workPackageContext.currentFiles` still carried the whole
+workspace outside the shrinker's file budget, and the prompt duplicated those
+bodies. All file-bearing sections now share the same selection and budget.
+Package manifests retain their actual Node entry point; direct dependency tasks
+contribute relevance. Requirements are not removed to force a request to fit.
+
+Actual remote worker run `48820211145` completed work package
+`c5d36cc7-4ba8-40da-ade5-09a34a72370e` using Groq `openai/gpt-oss-20b`.
+The decision estimated 5,454 input tokens; the real completion reported 5,192
+input and 7,347 output tokens, HTTP 200, finish reason `stop`, request
+`req_01m9jxebxve7dssyv1xtyvsg2j`. All 17 persisted criteria survived the cycle.
+The worker self-dispatched its successor. This proves recovery of this packet,
+not successful project acceptance or an exact reconstruction of every older
+decision for which no decision-time snapshot was stored.
+
+QA's output allowance caused its 17-criterion task to decompose into four real
+dependency-aware packets before an attempt/provider call. Input and output
+limits are checked separately, including the reasoning reserve and envelope.
+Routing decisions now capture configuration booleans, catalog revision,
+qualification, health/cooldown, capability checks, avoidance, context size and
+the actual selected route, without credentials.
+
+## Live defects discovered and corrected
+
+The next real QA packet received invalid structured generations (HTTP 200 from
+20B; HTTP 400 `json_validate_failed` from 120B). The previous execution path
+ran browser QA despite that protocol failure. Missing executable probes then
+became a developer failure because a full-stack wrapper hid the `Operational:`
+prefix. This wrongly reopened developer work; a subsequent real 429 exhausted
+the frontend task's existing retry window. The project is not accepted.
+
+The corrected path never substitutes browser results for a failed generation,
+preserves operational classification through verification wrappers, recognizes
+the exact persisted legacy wrapper, and records bounded validation issue paths
+and codes without response contents. QA receives a complete result-envelope
+example. API-focused verification retains server source instead of unrelated
+HTML/CSS. A frozen replay now retains `server.js` within 4,322 input tokens.
+Real confirm dialogs have explicit bounded accept/cancel probes with assertions;
+a cancelled deletion is not treated as evidence that deletion is broken.
+
+The recovery sweep now recognizes expired IN_PROGRESS leases in addition to
+eligible PENDING work. The normal runner alone performs bounded interruption
+recovery. Project bundles include missing scoped state, filter by project, and
+fail a schema-coverage check if a future scoped table would be silently lost.
+
+Owner-requested verification adds genuine review tasks and preserves previous
+history. Missing historical criteria require explicit owner reconciliation
+through a real Product Owner task; recovery never fabricates criteria or PASS.
+
+## Sandbox and regressions
+
+The original Docker baseline executed 40 tests: 27 passed, 13 failed, none
+skipped. GitHub runner UID 1001 could not write a sandbox forced to UID 1000.
+Containers now use the real non-root host identity, drop all capabilities, set
+no-new-privileges and run generated code/lifecycle scripts with network `none`.
+Only a separate source-free, script-free registry resolver has network access.
+Browser ingress uses a trusted HTTP bridge; no Docker socket or host secrets
+are mounted. Backend restart uses the same isolated database, with a unique
+path for each independent verification.
+
+Docker run `48819169863`: 49/49 passed, zero skipped. Expanded Docker run
+`48857385254` at engine `e423a72`: 138/138 passed, zero skipped. These include
+actual backend/browser integration and the missing-probe classification guard.
+Local suite at that stage: 1,245 passed, zero failed, 26 Docker-dependent skips;
+those local skips are disclosed separately from actual Docker execution.
+
+The dependency audit exposed a vulnerable transitive cross-spawn 7.0.6. The
+compatible lockfile update to 7.1.2 yields zero production dependency findings.
+Configured-secret scanning found no values in 653 tracked files or 416 client
+chunks, and no committed local environment/database/log files.
+
+Real-click browser verification exposed the sidebar intercepting Voice. The
+scene viewport now respects the existing desktop sidebar width, preserving
+navigation and HUD input. Direct DOM click dispatch is no longer accepted as
+the Voice persistence test. Repeated mouse-look assertions exercise subsequent
+real pointer movement and wait for rendered yaw instead of a fixed delay.
+Fresh full browser acceptance is still being completed.
+
+## Existing projects
+
+- D: backend packet genuinely recovered; later QA protocol/classification defect
+  diagnosed. Pending supported recovery after the corrected worker is validated.
+- B and C: owner verification cycles prepared against existing projects; genuine
+  execution and feature acceptance remain pending.
+- A: independent real-browser timer start/pause/reset assertions passed.
+- F Notes: independent create/edit/search/delete-confirmation/reload persistence
+  assertions passed. This is acceptance evidence, not a fabricated backend event.
+- G Inventory: independent edit reproduced duplicate stale visible rows. A real
+  Product Owner reconciliation and verification cycle is prepared; no generated
+  application was patched manually.
+- E: its project/acceptance mapping has not been found in the supplied handoff;
+  clarification is pending while independent recovery work continues.
+
+No new real AI project was created. No release approval is claimed here.

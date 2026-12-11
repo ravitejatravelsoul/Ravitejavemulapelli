@@ -685,24 +685,11 @@ test(
         path: join(evidence, "verified-delivery-complete.png"),
       });
       await page.keyboard.press("Escape");
-      // Real root cause, found by direct comparison (2026-12-01): at
-      // this point the VOICE button is a genuinely live, hydrated React
-      // element (confirmed real onClick handler, real aria-pressed) —
-      // calling `button.click()` as a plain DOM method correctly
-      // flipped it and wrote `localStorage`. Playwright's own
-      // coordinate-based `.click({ force: true })` did not, even
-      // immediately beforehand against the identical element. `force`
-      // only skips PLAYWRIGHT's own actionability pre-check; it still
-      // asks Chrome to dispatch a real mouse event at the element's
-      // on-screen coordinates, and whatever Chrome's own hit-testing
-      // finds there (most likely the full-screen 3D `<canvas>` this HUD
-      // is layered over, which attaches its own pointer listeners for
-      // raycasting) receives it instead. `dispatchEvent("click")`
-      // fires the click directly on the target element — the same
-      // mechanism proven to work above, and the normal fix for a
-      // control deliberately layered over a full-bleed interactive
-      // canvas.
-      await page.getByRole("button", { name: "VOICE: ON", exact: true }).dispatchEvent("click");
+      // A HUD control must work with real owner input. Wait for Escape's
+      // asynchronous pointer-lock release before clicking; direct DOM dispatch
+      // would conceal a genuine hit-testing/pointer-lock regression.
+      await page.waitForFunction(() => document.pointerLockElement === null);
+      await page.getByRole("button", { name: "VOICE: ON", exact: true }).click();
       assert.equal(
         await page.evaluate(() =>
           localStorage.getItem("ai-office-local-voice"),

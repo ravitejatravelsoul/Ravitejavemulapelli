@@ -148,10 +148,16 @@ test(
       await page.waitForTimeout(400);
       await page.locator("[data-locked=true]").waitFor();
       assert.equal((await state()).locked, "true");
-      const yaw = Number((await state()).yaw);
-      await page.mouse.move(800, 480);
-      await page.waitForTimeout(300);
-      assert.notEqual(Number((await state()).yaw), yaw, "real mouse look");
+      // The first CDP move after pointer lock can establish the cursor origin
+      // with zero movementX. Exercise actual subsequent movement and wait for
+      // the rendered state, rather than assuming a 300ms render deadline.
+      for (let sample = 0; sample < 5; sample++) {
+        const yaw = Number((await state()).yaw);
+        await page.mouse.move(720, 450);
+        await page.mouse.move(800 + sample * 5, 480);
+        await page.waitForFunction(previous => Number(document.querySelector<HTMLElement>('[data-testid="world-prototype"]')?.dataset.yaw) !== previous, yaw, { timeout: 5000 });
+        assert.notEqual(Number((await state()).yaw), yaw, "repeated real mouse look");
+      }
       await look();
       await go(0, 8);
       await shot("10-headquarters-overview");
@@ -296,14 +302,20 @@ test(
       await page.locator("[data-locked=true]").waitFor();
       assert.equal((await state()).locked, "true");
       await page.setViewportSize({ width: 1024, height: 768 });
-      await page.waitForTimeout(400);
+      await page.waitForFunction(() => {
+        const canvas = document.querySelector("canvas")?.getBoundingClientRect();
+        const sidebar = document.querySelector("aside.glass")?.getBoundingClientRect();
+        return canvas && sidebar && canvas.width === innerWidth - sidebar.width;
+      });
       await shot("resize");
-      assert.equal(
-        await page
-          .locator("canvas")
-          .evaluate((e) => e.getBoundingClientRect().width),
-        1024,
-      );
+      const layout = await page.evaluate(() => {
+        const canvas = document.querySelector("canvas")!.getBoundingClientRect();
+        const sidebar = document.querySelector("aside.glass")!.getBoundingClientRect();
+        return { width: canvas.width, left: canvas.left, right: canvas.right, sidebarWidth: sidebar.width, sidebarRight: sidebar.right };
+      });
+      assert.equal(layout.width, 1024 - layout.sidebarWidth, "scene fills the space beside the persistent navigation");
+      assert.equal(layout.left, layout.sidebarRight, "navigation does not cover scene controls");
+      assert.equal(layout.right, 1024);
       await page.keyboard.press("Escape");
       await page.getByRole("link", { name: "Exit 3D Office" }).click();
       await page.waitForURL(base + "/office/classic");

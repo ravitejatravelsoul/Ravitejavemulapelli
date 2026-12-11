@@ -174,7 +174,9 @@ test(
 
       // --- 14: Headquarters displays the created-project state / View Project ---
       const viewLink = page.getByTestId("view-project-link");
-      await viewLink.waitFor({ timeout: 5000 });
+      // A durable row can become visible to this separate SQLite connection
+      // before the server action finishes planning and React renders its reply.
+      await viewLink.waitFor({ timeout: 30000 });
       assert.match(await viewLink.getAttribute("href") ?? "", new RegExp(`/office/projects/${created!.id}`));
       await page.getByText("Project accepted.", { exact: false }).waitFor({ timeout: 5000 });
 
@@ -225,6 +227,9 @@ test(
 
       const realConsoleErrors = consoleErrors.filter((e) => !/THREE\.|WebGLShadowMap|WebGLProgram/.test(e));
       assert.deepEqual(realConsoleErrors, [], "no unexpected console/runtime errors");
+    } catch (error) {
+      console.error("Headquarters assignment failure:", error);
+      throw error;
     } finally {
       await browser.close();
       db.close();

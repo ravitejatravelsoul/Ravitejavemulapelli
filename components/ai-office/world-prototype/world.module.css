@@ -11,6 +11,14 @@
   display: block;
   outline: none;
 }
+/* The persistent Office sidebar occupies 15rem on desktop. Keep the scene and
+   its HUD inside the remaining viewport so both navigation and controls receive
+   real pointer input; raising either layer hides the other one's controls. */
+@media (min-width: 768px) {
+  .world {
+    left: 15rem;
+  }
+}
 .header {
   position: absolute;
   inset: 0 0 auto;
