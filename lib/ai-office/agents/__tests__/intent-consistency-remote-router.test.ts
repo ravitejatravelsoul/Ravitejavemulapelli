@@ -327,7 +327,7 @@ describe("checkDeliverableIntentConsistency — REMOTE-SAFE (FREE_MULTI_MODEL pr
     t.close();
   });
 
-  test("real end-to-end through executeTask(): the mandatory QA gate reaches VERIFIED for a real qa-agent run, never touching Ollama", async () => {
+  for (const completeCoverage of [true, false]) test(`real end-to-end through executeTask(): QA ${completeCoverage ? "complete coverage reaches VERIFIED" : "partial packet remains VERIFYING"}, never touching Ollama`, async () => {
     const prior = process.env.AI_OFFICE_WORKSPACES_ROOT;
     const root = mkdtempSync(join(tmpdir(), "ai-office-remote-qa-gate-"));
     process.env.AI_OFFICE_WORKSPACES_ROOT = root;
@@ -354,6 +354,10 @@ describe("checkDeliverableIntentConsistency — REMOTE-SAFE (FREE_MULTI_MODEL pr
       const qaTask = createTask(t.db, { projectId: project.id, roleId: "qa-agent", title: "Test frontend — Counter" });
       t.db.prepare("UPDATE model_registry SET capabilities=? WHERE provider='groq' AND modelId='review-model'").run(JSON.stringify(["TEST_GENERATION", "REVIEW", "STRUCTURED_OUTPUT"]));
       recordAcceptanceCriterion(t.db, { projectId: project.id, taskId: devTask.id, criterionKey: "increment", description: "Increment changes the counter", category: "required" });
+      if (!completeCoverage) {
+        recordAcceptanceCriterion(t.db, { projectId: project.id, taskId: devTask.id, criterionKey: "reset", description: "A later packet must test Reset", category: "required" });
+        t.db.prepare("UPDATE tasks SET workPackage=? WHERE id=?").run(JSON.stringify({ originalTaskId: "original-qa", index: 1, count: 2, criterionKeys: ["increment"] }), qaTask.id);
+      }
 
       let ollamaCalled = false;
       const result = await executeTask(t.db, qaTask.id, {
@@ -370,7 +374,7 @@ describe("checkDeliverableIntentConsistency — REMOTE-SAFE (FREE_MULTI_MODEL pr
 
       assert.equal(ollamaCalled, false, "Ollama's own fetch override must never be invoked for a FREE_MULTI_MODEL project");
       assert.equal(result.outcome, "succeeded", JSON.stringify(result.reason ?? result));
-      assert.equal(getWorkspace(t.db, project.id)!.deliveryState, "VERIFIED");
+      assert.equal(getWorkspace(t.db, project.id)!.deliveryState, completeCoverage ? "VERIFIED" : "VERIFYING");
       const attempt = listTaskAttempts(t.db, qaTask.id)[0]!;
       assert.equal(getAgentRun(t.db, attempt.agentRunId!)!.status, "SUCCEEDED");
       const usage = listAiUsageForProject(t.db, project.id);

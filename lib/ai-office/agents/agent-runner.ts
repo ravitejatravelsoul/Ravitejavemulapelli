@@ -2284,7 +2284,13 @@ export async function executeTask(
     // couldn't run — the build isn't known to be broken, verification is
     // just incomplete; a future QA rerun (bounded by the normal retry
     // ceiling) will try again for a real verdict.
-    setDeliveryState(db, project.id, finalStatus === "PASS" ? "VERIFIED" : deliverableCheckUnavailable ? "VERIFYING" : "FAILED");
+    // A passing QA packet covers only its own criteria. Combine its observed
+    // evidence with current-revision persisted evidence before promoting the
+    // whole deliverable; later packets must not be announced as already done.
+    const readinessBeforePersist = checkAcceptanceCriteriaReadiness(db, project.id);
+    const observedPasses = new Set(((verification.details.criterionResults ?? []) as import("../workspace/criterion-probes.ts").CriterionProbeResult[]).filter(probe => probe.status === "PASS").map(probe => probe.criterionKey));
+    const completeCoverage = !readinessBeforePersist.reason && readinessBeforePersist.unmetCriteria.every(criterion => observedPasses.has(criterion.criterionKey));
+    setDeliveryState(db, project.id, finalStatus === "PASS" ? completeCoverage ? "VERIFIED" : "VERIFYING" : deliverableCheckUnavailable || isOperationalFailureReason(finalSummary) ? "VERIFYING" : "FAILED");
   }
 
   // Model health tracks the MODEL's own reliability as a provider — never
@@ -2704,7 +2710,7 @@ function advanceProjectStatus(db: DatabaseSync, projectId: string): void {
   if (!project) return;
   if (["READY_FOR_REVIEW", "APPROVED", "BLOCKED", "FAILED", "ARCHIVED", "PAUSED"].includes(project.status)) return;
 
-  const tasks = listTasksForProject(db, projectId);
+  const tasks = listTasksForProject(db, projectId).filter(task => !task.decomposedIntoTaskIds);
   if (tasks.length === 0) return;
 
   const allDone = tasks.every((t) => t.status === "DONE");
@@ -2728,7 +2734,7 @@ function advanceProjectStatus(db: DatabaseSync, projectId: string): void {
     .prepare(
       `SELECT tr.status FROM test_results tr
        JOIN tasks t ON t.id = tr.taskId
-       WHERE tr.projectId = ? AND t.status = 'DONE'
+       WHERE tr.projectId = ? AND t.status = 'DONE' AND t.decomposedIntoTaskIds IS NULL
        ORDER BY tr.createdAt DESC LIMIT 1`,
     )
     .get(projectId) as unknown as { status: string } | undefined;

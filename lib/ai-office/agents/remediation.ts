@@ -123,7 +123,7 @@ export function findStaleDownstreamReviews(
   const targetIds = new Set(developmentTaskIds);
 
   return listTasksForProject(db, projectId).filter((task) => {
-    if (task.status !== "DONE") return false;
+      if (task.status !== "DONE" || task.decomposedIntoTaskIds) return false;
     const role = getAgentRole(db, task.roleId);
     if (!role || !isReviewRole(role)) return false;
     return dependsTransitivelyOn(db, task.id, targetIds);
