@@ -28,10 +28,9 @@ import type { DatabaseSync } from "node:sqlite";
  *     routing only — Remote Mode never has local models available (see
  *     execution-mode.ts's docblock and the "Ollama remains LOCAL ONLY"
  *     requirement), so these are structurally never populated remotely.
- *   - escalations, escalation_response_attempts, owner_notification_policy:
- *     the Twilio phone/SMS escalation feature — out of scope for this
- *     phase of Remote Mode; a real, disclosed gap, not an oversight. A
- *     project that never triggers a human escalation is unaffected.
+ *   - escalation_response_attempts, owner_notification_policy: global
+ *     phone escalation state without a project foreign key. Project-scoped
+ *     escalations themselves are persisted in the bundle.
  *   - audit_log: a global (non-project-scoped) log with no projectId
  *     column at all; not required for task resumability, so not
  *     round-tripped through a project bundle for V1.
@@ -57,6 +56,9 @@ export const PROJECT_SCOPED_TABLES = [
   "semantic_repair_plans",
   "model_routing_decisions",
   "acceptance_criteria",
+  "budget_reservations",
+  "escalations",
+  "office_conversations",
 ] as const;
 
 export type ProjectScopedTable = (typeof PROJECT_SCOPED_TABLES)[number];
@@ -91,6 +93,20 @@ export interface ProjectBundle {
  * within it.
  */
 
+export function assertProjectScopeRegistered(db: DatabaseSync): void {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>;
+  const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+  const scoped = new Set<string>(["projects"]);
+  for (const { name } of tables) if ((db.prepare(`PRAGMA table_info(${quote(name)})`).all() as Array<{ name: string }>).some(c => c.name === "projectId")) scoped.add(name);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const { name } of tables) if (!scoped.has(name) && (db.prepare(`PRAGMA foreign_key_list(${quote(name)})`).all() as Array<{ table: string }>).some(f => scoped.has(f.table))) { scoped.add(name); changed = true; }
+  }
+  const missing = [...scoped].filter(table => !(PROJECT_SCOPED_TABLES as readonly string[]).includes(table));
+  if (missing.length) throw Error(`Project-scoped tables are not registered for remote persistence: ${missing.join(", ")}`);
+}
+
 function getSchemaVersion(db: DatabaseSync): number {
   const row = db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null } | undefined;
   return row?.v ?? 0;
@@ -104,9 +120,14 @@ function getSchemaVersion(db: DatabaseSync): number {
  * every row present IS this project's.
  */
 export function dumpProjectBundle(db: DatabaseSync, projectId: string): ProjectBundle {
+  assertProjectScopeRegistered(db);
   const tables: Partial<Record<ProjectScopedTable, SqliteRow[]>> = {};
   for (const table of PROJECT_SCOPED_TABLES) {
-    tables[table] = db.prepare(`SELECT * FROM ${table}`).all() as SqliteRow[];
+    const scope = table === "projects" ? "id = ?"
+      : table === "task_attempts" || table === "task_dependencies" ? "taskId IN (SELECT id FROM tasks WHERE projectId = ?)"
+      : table === "agent_runs" ? "taskAttemptId IN (SELECT id FROM task_attempts WHERE taskId IN (SELECT id FROM tasks WHERE projectId = ?))"
+      : "projectId = ?";
+    tables[table] = db.prepare(`SELECT * FROM ${table} WHERE ${scope}`).all(projectId) as SqliteRow[];
   }
   const projectBudgetRecords = db.prepare("SELECT * FROM budget_records WHERE scope = 'project' AND scopeId = ?").all(projectId) as SqliteRow[];
 

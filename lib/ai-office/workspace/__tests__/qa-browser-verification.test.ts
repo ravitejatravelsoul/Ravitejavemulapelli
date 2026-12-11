@@ -54,6 +54,23 @@ afterEach(() => {
 });
 
 describe("runQABrowserVerification", () => {
+  test("explicit login probes verify rejection and success without random heuristic credentials", async () => {
+    const id = "secure-login-probe";
+    await writeFile(id, "index.html", '<h1>Account</h1><p>Sign in to your account.</p><input id="password" type="password"><button>Login</button><p id="status"></p><script src="script.js"></script>');
+    await writeFile(id, "script.js", "document.querySelector('button').onclick=()=>document.querySelector('#status').textContent=document.querySelector('input').value==='test-password'?'Welcome':'Rejected';");
+    const result = await runQABrowserVerification(id, { criterionVerification: {
+      criteria: [{ criterionKey: "login" }], claims: [{ status: "PASS", details: {
+        criterionKey: "login", probe: { steps: [
+          { op: "fill", selector: "#password", value: "wrong" }, { op: "click", selector: "button" },
+          { op: "expectText", selector: "#status", text: "Rejected", exact: true },
+          { op: "fill", selector: "#password", value: "test-password" }, { op: "click", selector: "button" },
+          { op: "expectText", selector: "#status", text: "Welcome", exact: true },
+        ] },
+      } }],
+    } });
+    assert.equal(result.status, "PASS", result.summary);
+    assert.equal((result.details.criterionResults as Array<{ assertions: number }>)[0].assertions, 2);
+  });
   for (const resetWorks of [true, false]) {
     test(`input-driven counter ${resetWorks ? "passes with working" : "fails with broken"} Reset`, async () => {
       const id = `counter-${resetWorks}`;

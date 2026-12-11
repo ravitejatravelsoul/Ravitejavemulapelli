@@ -305,7 +305,7 @@ async function startVerifiedBackend(
   // use forward slashes regardless of which OS this code runs on.
   const dbDir = join(getWorkspaceRootDir(scratchProjectId), ".office-verification-data");
   mkdirSync(dbDir, { recursive: true });
-  const dbPath = "/workspace/.office-verification-data/verification.sqlite";
+  const dbPath = `/workspace/.office-verification-data/verification-${randomUUID().slice(0, 8)}.sqlite`;
 
   const proc = startManagedProcess({
     projectId: scratchProjectId,

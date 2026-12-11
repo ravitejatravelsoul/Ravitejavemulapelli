@@ -40,8 +40,8 @@ import {
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
 import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria, listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { checkAcceptanceCriteriaReadiness, workspaceEvidenceRevision } from "../orchestrator/release-readiness.ts";
-import { getFreeTierConservativeInputCeiling } from "../context/capability-budgets.ts";
-import { attemptTaskDecomposition } from "../orchestrator/task-decomposition.ts";
+import { getFreeTierConservativeInputCeiling, FREE_REASONING_OUTPUT_RESERVE } from "../context/capability-budgets.ts";
+import { attemptTaskDecomposition, estimateRequiredResponseTokens } from "../orchestrator/task-decomposition.ts";
 import { recordAiUsage } from "../domain/budget.ts";
 import { refreshProjectMemory } from "../domain/project-memory.ts";
 import { buildTaskContext } from "./context-builder.ts";
@@ -1491,6 +1491,18 @@ export async function executeTask(
         task: getTask(db, task.id)!,
         reason: `Split into ${decomposition.workPackages.length} sequential work package(s) — the task's own required context exceeded a real free-tier route's per-request budget even after shrinking.`,
       };
+    }
+  }
+
+  if (freeContext?.ok && !options.provider && !claudeCall) {
+    const answerCeiling = Math.max(1, freeContext.allowedOutputTokens - FREE_REASONING_OUTPUT_RESERVE);
+    const estimatedReply = estimateRequiredResponseTokens(role, context.acceptanceCriteria ?? []);
+    if (estimatedReply > answerCeiling) {
+      const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: getFreeTierConservativeInputCeiling(), outputCeilingTokens: answerCeiling });
+      if (decomposition) {
+        recordEvent(db, { projectId: project.id, type: "task.output_budget_decomposed", actor: "system", payload: { taskId: task.id, roleId: role.id, estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedResponseTokens: estimatedReply, answerCeiling, reasoningReserve: FREE_REASONING_OUTPUT_RESERVE, workPackageTaskIds: decomposition.workPackages.map(t => t.id) } });
+        return { outcome: "decomposed", task: getTask(db, task.id)!, reason: "Split executable QA evidence into dependency-aware increments before dispatch; the response budget, not just the input size, required decomposition." };
+      }
     }
   }
 

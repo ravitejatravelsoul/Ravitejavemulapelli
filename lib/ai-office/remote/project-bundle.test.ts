@@ -34,6 +34,27 @@ const EMPTY_OFFICE_STATE = {
  */
 
 describe("project bundle dump/restore round-trip", () => {
+  test("a future project-scoped table cannot silently disappear from remote persistence", () => {
+    const db = hydrateEphemeralDb(EMPTY_OFFICE_STATE, null);
+    try {
+      db.exec("CREATE TABLE future_project_data(id TEXT PRIMARY KEY, projectId TEXT REFERENCES projects(id))");
+      assert.throws(() => dumpProjectBundle(db, "test"), /future_project_data/);
+    } finally { db.close(); }
+  });
+
+  test("dumping a project from a multi-project database never exports another project's rows", () => {
+    const db = hydrateEphemeralDb(EMPTY_OFFICE_STATE, null);
+    try {
+      const first = createProjectWithIdea(db, { title: "First", rawIdeaText: "First", ownerId: REMOTE_SYNTHETIC_OWNER_ID }).project;
+      const second = createProjectWithIdea(db, { title: "Other", rawIdeaText: "Other", ownerId: REMOTE_SYNTHETIC_OWNER_ID }).project;
+      createTask(db, { projectId: first.id, roleId: "product-owner", title: "first task" });
+      createTask(db, { projectId: second.id, roleId: "product-owner", title: "other task" });
+      const bundle = dumpProjectBundle(db, first.id);
+      assert.deepEqual(bundle.tables.projects?.map(p => p.id), [first.id]);
+      assert.ok(bundle.tables.tasks?.every(task => task.projectId === first.id));
+    } finally { db.close(); }
+  });
+
   test("acceptance_criteria rows survive a real dump + restore round-trip (the exact real incident)", () => {
     // Mirrors a real remote worker cycle exactly: a brand-new project's
     // first cycle hydrates with bundle=null (see hydrateEphemeralDb's own

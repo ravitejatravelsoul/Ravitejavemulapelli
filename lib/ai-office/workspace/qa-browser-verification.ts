@@ -305,6 +305,20 @@ export async function runQABrowserVerification(
       return finish("FAIL", "No description-like text found alongside the heading.", { consoleErrors, pageErrors, bodyTextBefore });
     }
 
+    // Explicit probes replace the heuristic random form submission. A secure
+    // login correctly rejects made-up credentials; the actual criterion must
+    // exercise the intended positive and negative flows instead.
+    if (options.criterionVerification?.criteria.length) {
+      const initialConsoleErrors = [...consoleErrors];
+      const criterionResults = await executeCriterionProbes({ ...options.criterionVerification, page, api: page.context().request, baseUrl: serverOrigin });
+      const failed = criterionResults.find(result => result.status === "FAIL");
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth * 1.5);
+      const details = { consoleErrors, pageErrors, headingText, bodyTextBefore, bodyTextAfter: await page.locator("body").innerText(), criterionResults, failureLayer: failed?.failureLayer };
+      if (failed) return finish("FAIL", `${failed.failureLayer === "qa-evidence" ? "Operational: " : ""}Mandatory criterion ${failed.criterionKey}: ${failed.summary}`, details);
+      if (pageErrors.length || initialConsoleErrors.length || overflow) return finish("FAIL", "The application has a runtime/load error or substantial viewport overflow.", details);
+      return finish("PASS", "The real page loaded and every mandatory criterion probe executed with passing observed assertions.", details);
+    }
+
     // Real incident, Scenario B acceptance run (2026-11-27): a real
     // full-stack expense tracker's FIRST button in DOM order was a nav
     // tab ("Dashboard") already in its default-active state — clicking

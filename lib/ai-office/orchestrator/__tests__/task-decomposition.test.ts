@@ -2,6 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createTestDb } from "../../db/test-helpers.ts";
 import { getOwner } from "../../domain/users.ts";
+import { estimateRequiredResponseTokens } from "../task-decomposition.ts";
 import { createProjectWithIdea } from "../../domain/projects.ts";
 import { createTask, addTaskDependency, getTask, listTaskDependencies } from "../../domain/tasks.ts";
 import { getAgentRole } from "../../domain/agent-roles.ts";
@@ -121,6 +122,19 @@ describe("planDecomposition — pure logic", () => {
 });
 
 describe("executeDecomposition — real task-graph writes", () => {
+  test("a small-input QA task is divided when executable evidence exceeds its answer budget", () => {
+    const { t, baseContext } = setup();
+    try {
+      const role = getAgentRole(t.db, "qa-agent")!;
+      const criteria = Array.from({ length: 17 }, (_, i) => ({ id: String(i), projectId: baseContext.projectId, taskId: null, criterionKey: `c${i}`, description: `Verify behavior ${i}`, category: "required" as const, createdAt: i }));
+      assert.ok(estimateRequiredResponseTokens(role, criteria) > 1536);
+      const plan = planDecomposition(role, baseContext, criteria, 8000, 1536);
+      assert.ok(plan);
+      assert.ok(plan.groups.every(group => estimateRequiredResponseTokens(role, group) <= 1536));
+      assert.deepEqual(plan.groups.flat().map(c => c.criterionKey), criteria.map(c => c.criterionKey));
+    } finally { t.close(); }
+  });
+
   test("creates sequential work packages, rewires the downstream dependent to the LAST package, and marks the original decomposed", () => {
     const { t, devTask, qaTask, role, archTask } = setup();
     const plan = {

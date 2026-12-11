@@ -1,5 +1,5 @@
 import "server-only";
-import { findEligibleTasks } from "../lib/ai-office/runner/eligibility.ts";
+import { hasRecoverableRemoteWork } from "../lib/ai-office/remote/recovery-eligibility.ts";
 import { hydrateEphemeralDb, readOfficeState, readProjectBundle, remoteClientFromEnv } from "../lib/ai-office/remote/remote-state-store.ts";
 import { readProjectsIndex } from "../lib/ai-office/remote/remote-dashboard-store.ts";
 import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-client.ts";
@@ -19,11 +19,9 @@ import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-cli
  * stops (a worker crashed before it could dispatch its own follow-up, a
  * `workflow_dispatch` call itself failed, etc.), nothing kicks off that
  * next run on its own. This sweep is that "who dispatches the next one"
- * safety net, and nothing more: `findEligibleTasks()` already returns a
- * task whose lease has simply expired (`leaseExpiresAt IS NULL OR
- * leaseExpiresAt < asOf`) exactly the same as a genuinely fresh PENDING
- * one, so one check covers both "orphaned RUNNING task" and "orphaned
- * runnable project" — the exact two cases the plan calls out.
+ * safety net. Pending eligible work and expired IN_PROGRESS leases are
+ * distinct cases: eligibility only selects PENDING tasks. The sweep
+ * recognizes both; the runner performs the actual bounded recovery.
  *
  * Bounded and cheap by construction: reads `projects-index.json` once,
  * then one project-bundle read per IN_PROGRESS project (no ephemeral-DB
@@ -82,10 +80,12 @@ async function main(): Promise<void> {
     if (!bundle) continue;
 
     const db = hydrateEphemeralDb(office, bundle);
-    const eligible = findEligibleTasks(db);
-    if (eligible.length === 0) continue;
+    let recoverable: boolean;
+    try { recoverable = hasRecoverableRemoteWork(db, entry.id); }
+    finally { db.close(); }
+    if (!recoverable) continue;
 
-    log(`project ${entry.id} ("${entry.title}") has ${eligible.length} eligible task(s) but no active run detected — dispatching recovery.`);
+    log(`project ${entry.id} ("${entry.title}") has pending or expired-lease work — dispatching serialized recovery.`);
     await gh.dispatchWorkflow("ai-office-remote-worker.yml", { projectId: entry.id, taskId: "", runId: crypto.randomUUID(), action: "continue" });
     dispatched += 1;
   }

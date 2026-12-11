@@ -89,6 +89,14 @@ export interface DecompositionPlan {
   groups: AcceptanceCriterionRow[][];
 }
 
+/** A test-report needs executable assertions, not one-word PASS labels.
+ * Reserve response-envelope space plus a bounded probe allowance per required
+ * criterion, independently of whether the input prompt happens to fit. */
+export function estimateRequiredResponseTokens(role: AgentRoleRow, criteria: Array<{ category: string }>): number {
+  if (!(JSON.parse(role.allowedOutputs) as string[]).includes("test-report")) return 0;
+  return 128 + criteria.filter(c => c.category === "required").length * 256;
+}
+
 /**
  * Pure planning logic (no DB writes) — tries increasing group counts
  * until every prospective work package's own real, re-estimated
@@ -102,11 +110,12 @@ export function planDecomposition(
   baseContext: TaskContext,
   criteria: AcceptanceCriterionRow[],
   ceilingTokens: number,
+  outputCeilingTokens = Number.POSITIVE_INFINITY,
 ): DecompositionPlan | null {
   if (criteria.length < MIN_CRITERIA_TO_DECOMPOSE) return null;
   for (let groupCount = 2; groupCount <= criteria.length; groupCount++) {
     const groups = chunk(criteria, groupCount);
-    if (groups.every((g) => estimateForCriteria(role, baseContext, g) <= ceilingTokens)) {
+    if (groups.every((g) => estimateForCriteria(role, baseContext, g) <= ceilingTokens && estimateRequiredResponseTokens(role, g) <= outputCeilingTokens)) {
       return { groups };
     }
   }
@@ -204,7 +213,7 @@ export function executeDecomposition(
  */
 export function attemptTaskDecomposition(
   db: DatabaseSync,
-  ctx: { task: TaskRow; role: AgentRoleRow; baseContext: TaskContext; ceilingTokens: number },
+  ctx: { task: TaskRow; role: AgentRoleRow; baseContext: TaskContext; ceilingTokens: number; outputCeilingTokens?: number },
 ): DecomposeResult | null {
   if (ctx.task.decomposedIntoTaskIds) return null; // already decomposed once — never do it twice
   const scope = ctx.task.workPackage ? (JSON.parse(ctx.task.workPackage) as { criterionKeys: string[] }) : null;
@@ -214,7 +223,7 @@ export function attemptTaskDecomposition(
   // criterion here would silently widen its scope back out, ignoring
   // the split that already happened one level up.
   const criteria = scope ? allCriteria.filter((c) => scope.criterionKeys.includes(c.criterionKey)) : allCriteria;
-  const plan = planDecomposition(ctx.role, ctx.baseContext, criteria, ctx.ceilingTokens);
+  const plan = planDecomposition(ctx.role, ctx.baseContext, criteria, ctx.ceilingTokens, ctx.outputCeilingTokens);
   if (!plan) return null;
   return executeDecomposition(db, { task: ctx.task, role: ctx.role, plan });
 }

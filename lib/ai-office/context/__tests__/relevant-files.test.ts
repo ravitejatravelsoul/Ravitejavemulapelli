@@ -58,6 +58,9 @@ describe("selectRelevantFiles", () => {
 });
 
 describe("extractLocalReferences", () => {
+  test("a package manifest carries the real backend entry point into a continuation budget", () => {
+    assert.deepEqual(extractLocalReferences(JSON.stringify({ scripts: { start: "node --no-warnings server.js" } })), ["server.js"]);
+  });
   test("extracts a local script src and stylesheet href, ignoring remote/data URIs", () => {
     const html = `<html><head><link rel="stylesheet" href="style.css"></head><body><script src="script.js"></script><img src="https://cdn.example.com/x.png"><img src="data:image/png;base64,AAAA"></body></html>`;
     assert.deepEqual(new Set(extractLocalReferences(html)), new Set(["style.css", "script.js"]));

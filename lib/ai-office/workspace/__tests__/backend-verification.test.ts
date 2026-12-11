@@ -58,6 +58,18 @@ http.createServer((req, res) => {
 `;
 
 describe("runBackendVerification", () => {
+  test("executed criterion evidence proves data survives an actual sandbox backend restart", { skip: DOCKER_SKIP }, async () => {
+    const id = "real-restart-persistence";
+    await writeFile(id, "package.json", JSON.stringify({ name: id, version: "1.0.0", scripts: { start: "node server.js" } }));
+    await writeFile(id, "server.js", `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.env.DB_PATH);db.exec('CREATE TABLE IF NOT EXISTS counts(n INTEGER)');require('http').createServer((req,res)=>{if(req.method==='POST')db.exec('INSERT INTO counts VALUES(1)');res.setHeader('content-type','application/json');res.end(JSON.stringify({count:db.prepare('SELECT count(*) n FROM counts').get().n,dbConnected:true}));}).listen(Number(process.env.PORT),'127.0.0.1');`);
+    const result = await runBackendVerification(id, { criterionVerification: { criteria: [{ criterionKey: "persistence" }], claims: [{ status: "PASS", details: { criterionKey: "persistence", probe: { steps: [
+      { op: "request", method: "POST", path: "/", status: 200 }, { op: "expectJson", path: "count", equals: 1 },
+      { op: "restartBackend" }, { op: "request", method: "GET", path: "/", status: 200 }, { op: "expectJson", path: "count", equals: 1 },
+    ] } } }] } });
+    assert.equal(result.status, "PASS", JSON.stringify(result));
+    assert.equal((result.details.criterionResults as Array<{ status: string }>)[0].status, "PASS");
+  });
+
   test("returns FAIL immediately when no workspace exists — never attempts npm install", async () => {
     const result = await runBackendVerification("no-such-backend-project");
     assert.equal(result.status, "FAIL");
