@@ -29,3 +29,17 @@ test("owner re-verification is idempotent, waits for real implementation, and pr
     assert.equal(t.db.prepare("SELECT attemptCount FROM tasks WHERE id=?").get(dev.id)!.attemptCount, 0);
   } finally { t.close(); }
 });
+
+test("missing historical criteria require explicit owner reconciliation; only a real Product Owner task may create them", () => {
+  const t = createTestDb();
+  try {
+    const owner = createOwner(t.db, { email: "reconcile@example.test", passwordHash: "test-only" });
+    const { project } = createProjectWithIdea(t.db, { ownerId: owner.id, title: "Historical app", rawIdeaText: "Manage inventory" });
+    t.db.prepare("UPDATE projects SET status='READY_FOR_REVIEW' WHERE id=?").run(project.id);
+    const input = { projectId: project.id, actorId: owner.id, requestId: "reconcile-1", reason: "Verify original requirements after a real edit defect was observed" };
+    assert.equal(requestVerificationCycle(t.db, input).ok, false);
+    assert.equal(requestVerificationCycle(t.db, { ...input, reconcileMissingCriteria: true }).ok, true);
+    assert.deepEqual(findEligibleTasks(t.db).map(t => t.roleId), ["product-owner"]);
+    assert.equal(t.db.prepare("SELECT COUNT(*) n FROM acceptance_criteria WHERE projectId=?").get(project.id)!.n, 0, "no criteria or evidence is fabricated by the recovery request");
+  } finally { t.close(); }
+});
