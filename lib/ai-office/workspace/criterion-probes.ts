@@ -8,7 +8,7 @@ const selector = z.string().min(1).max(300), text = z.string().max(4000);
 const stepSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("navigate"), path: z.string().max(500) }),
   z.object({ op: z.literal("fill"), selector, value: text }),
-  z.object({ op: z.literal("click"), selector }),
+  z.object({ op: z.literal("click"), selector, confirm: z.boolean().optional() }),
   z.object({ op: z.literal("select"), selector, value: text }),
   z.object({ op: z.literal("expectText"), selector, text, exact: z.boolean().optional() }),
   z.object({ op: z.literal("expectCount"), selector, count: z.number().int().nonnegative().max(10000) }),
@@ -91,7 +91,17 @@ export async function executeCriterionProbes(options: CriterionVerification & {
           if (step.op === "navigate") await page.goto(urlFor(step.path), { waitUntil: "domcontentloaded", timeout: 5000 });
           else if (step.op === "reload") await page.reload({ waitUntil: "domcontentloaded", timeout: 5000 });
           else if (step.op === "fill") await page.locator(step.selector).fill(String(expand(step.value)), { timeout: 2000 });
-          else if (step.op === "click") await page.locator(step.selector).click({ timeout: 2000 });
+          else if (step.op === "click") {
+            if (step.confirm === undefined) await page.locator(step.selector).click({ timeout: 2000 });
+            else await Promise.all([
+              page.waitForEvent("dialog", { timeout: 2000 }).then(async dialog => {
+                if (dialog.type() !== "confirm") { await dialog.dismiss(); throw Error("Expected a real confirmation dialog"); }
+                assertions++;
+                if (step.confirm) await dialog.accept(); else await dialog.dismiss();
+              }),
+              page.locator(step.selector).click({ timeout: 2000 }),
+            ]);
+          }
           else if (step.op === "select") await page.locator(step.selector).selectOption(String(expand(step.value)), { timeout: 2000 });
           else {
             assertions++;

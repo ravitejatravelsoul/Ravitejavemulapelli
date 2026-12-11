@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { isOperationalFailureReason } from "../failure-classification.ts";
 
 describe("isOperationalFailureReason", () => {
+  test("persisted verification wrappers cannot turn QA protocol failures into developer defects", () => {
+    assert.equal(isOperationalFailureReason("Full-stack integration check failed: Operational: Mandatory criterion login: QA must supply a bounded executable probe"), true);
+    assert.equal(isOperationalFailureReason("Backend verification failed: Operational: Missing executable QA probe"), true);
+    assert.equal(isOperationalFailureReason("Full-stack integration check failed: API expected HTTP 201, observed 500"), false);
+  });
   test("recognizes Ollama's malformed-JSON failures as operational (pre-existing behavior)", () => {
     assert.equal(isOperationalFailureReason("Ollama's model output was not valid JSON."), true);
     assert.equal(isOperationalFailureReason("Ollama's HTTP response body was not valid JSON."), true);

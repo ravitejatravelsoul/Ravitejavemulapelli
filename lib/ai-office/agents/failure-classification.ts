@@ -47,6 +47,7 @@ export function isOperationalFailureReason(reason: string): boolean {
     /\w+'s (HTTP response body|model output) was not valid JSON/.test(reason) ||
     /did not match the expected structured shape/.test(reason) ||
     /^Execution timed out after/.test(reason) ||
+    /^(?:Full-stack integration check failed: |Backend verification failed: )Operational:/.test(reason) ||
     /^Operational:/.test(reason)
   );
 }

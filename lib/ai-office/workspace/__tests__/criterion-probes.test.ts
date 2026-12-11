@@ -30,3 +30,19 @@ test("real browser criterion probes interact with the rendered UI and reject a w
     assert.equal(results[0].status, "PASS"); assert.equal(await page.locator("output").innerText(), "edited");
   } finally { await browser.close(); }
 });
+
+test("confirmation probes exercise real cancel and accept, and require a dialog to exist", async () => {
+  const browser = await chromium.launch(), page = await browser.newPage();
+  try {
+    await page.setContent('<button onclick="if(confirm(\'Delete?\'))document.querySelector(\'output\').textContent=\'deleted\'">Delete</button><output>kept</output>');
+    const results = await executeCriterionProbes({ page, api: page.context().request, baseUrl: "http://127.0.0.1:1", criteria: [{ criterionKey: "delete" }], claims: [{ status: "PASS", details: { criterionKey: "delete", probe: { steps: [
+      { op: "click", selector: "button", confirm: false }, { op: "expectText", selector: "output", text: "kept", exact: true },
+      { op: "click", selector: "button", confirm: true }, { op: "expectText", selector: "output", text: "deleted", exact: true },
+    ] } } }] });
+    assert.equal(results[0].status, "PASS", results[0].summary);
+    assert.equal(results[0].assertions, 4);
+    await page.setContent('<button>Does not ask for confirmation</button>');
+    const missing = await executeCriterionProbes({ page, api: page.context().request, baseUrl: "http://127.0.0.1:1", criteria: [{ criterionKey: "missing" }], claims: [{ status: "PASS", details: { criterionKey: "missing", probe: { steps: [{ op: "click", selector: "button", confirm: true }] } } }] });
+    assert.equal(missing[0].status, "FAIL");
+  } finally { await browser.close(); }
+});
