@@ -6,7 +6,7 @@ import { createTask } from "../domain/tasks.ts";
 import { hasRecoverableRemoteWork } from "./recovery-eligibility.ts";
 
 test("sweep detects expired execution leases without changing history or recovering live/blocked projects", () => {
-  const db = hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE);
+  const db = hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE, null);
   try {
     const { project } = createProjectWithIdea(db, { ownerId: "remote-owner", title: "Interrupted", rawIdeaText: "App" });
     const task = createTask(db, { projectId: project.id, roleId: "frontend-developer", title: "Build" });

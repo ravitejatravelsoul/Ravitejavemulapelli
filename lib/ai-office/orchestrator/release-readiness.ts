@@ -20,10 +20,9 @@ import { listTestResultsForProject } from "../domain/project-outputs.ts";
  * evidence, joined back by `criterionKey` (see qa-agent's prompt
  * instructions in structured-output-contract.ts, which require exactly
  * this evidence shape). A project created before this existed, or
- * whose product-owner never emitted any criteria, has an empty
- * required list and is therefore vacuously satisfied here — this is
- * additive, never a new blocker for a project with no recorded
- * criteria.
+ * whose product-owner never emitted any criteria, must reconcile its
+ * requirements before a FREE_MULTI_MODEL release. Legacy STANDARD
+ * projects retain their existing behavior.
  */
 export interface ReleaseReadinessResult {
   reason?: string;
