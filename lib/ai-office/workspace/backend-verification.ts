@@ -1,12 +1,14 @@
 import "server-only";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { rmSync } from "node:fs";
+import { rmSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFile, workspaceExists, getWorkspaceRootDir, createWorkspace, listFiles, writeFile } from "./workspace-service.ts";
 import { startManagedProcess, type ManagedProcess } from "./command-execution-service.ts";
 import { installBackendDependencies } from "./backend-dependencies.ts";
+import { executeCriterionProbes, type CriterionVerification } from "./criterion-probes.ts";
 
 /**
  * Real gap closure (2026-11-30): the generated backend's own `node`
@@ -139,6 +141,7 @@ async function waitForHealth(
 }
 
 export interface RunBackendVerificationOptions {
+  criterionVerification?: CriterionVerification;
   /** Checked once the process is believed to be up — defaults to "/__office_health", the required contract (see this module's docblock). */
   healthPath?: string;
   /** Bounds the install step — real npm installs over a real network can be slow; a hung/never-resolving install must not block the runner forever. */
@@ -300,8 +303,9 @@ async function startVerifiedBackend(
   // Deliberately a plain template string, never `path.join`: this
   // names a path the LINUX container will interpret, so it must always
   // use forward slashes regardless of which OS this code runs on.
-  const dbDir = `/tmp/ai-office-backend-db-${randomUUID().slice(0, 8)}`;
-  const dbPath = `${dbDir}/verification.sqlite`;
+  const dbDir = join(getWorkspaceRootDir(scratchProjectId), ".office-verification-data");
+  mkdirSync(dbDir, { recursive: true });
+  const dbPath = "/workspace/.office-verification-data/verification.sqlite";
 
   const proc = startManagedProcess({
     projectId: scratchProjectId,
@@ -385,6 +389,19 @@ async function startVerifiedBackend(
   return { ok: true, proc, port, dbDir, dbPath, scratchProjectId, dbConnected, healthStatus: health.status, healthBody: health.body };
 }
 
+/** Restart the same isolated verification application with its existing DB.
+ * Nothing touches a real project database or replays orchestration. */
+export async function restartVerifiedBackend(started: BackendStartSuccess, options: RunBackendVerificationOptions = {}): Promise<void> {
+  await started.proc.stop();
+  started.proc = startManagedProcess({ projectId: started.scratchProjectId, executable: NPM_EXECUTABLE, args: ["start"], allowedExecutables: [NPM_EXECUTABLE],
+    purpose: "restart isolated backend to verify persistence", sandbox: true, publishPorts: [started.port],
+    extraMounts: [{ hostPath: NETWORK_GUARD_PRELOAD_PATH, containerPath: SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH }],
+    env: { PORT: String(started.port), DB_PATH: started.dbPath, NODE_ENV: "test", NODE_OPTIONS: `--require "${SANDBOX_NETWORK_GUARD_PRELOAD_CONTAINER_PATH}"` } });
+  await started.proc.ready;
+  const health = await waitForHealth(started.port, options.healthPath ?? "/__office_health", options.startTimeoutMs ?? 20000, started.proc);
+  if (!health.reachable) throw Error("The backend did not become healthy after its real restart");
+}
+
 export async function runBackendVerification(
   projectId: string,
   options: RunBackendVerificationOptions = {},
@@ -394,10 +411,19 @@ export async function runBackendVerification(
   if (!started.ok) return started.result;
 
   try {
+    let criterionResults = [] as import("./criterion-probes.ts").CriterionProbeResult[];
+    if (options.criterionVerification) {
+      const { request } = await import("playwright");
+      const api = await request.newContext();
+      try { criterionResults = await executeCriterionProbes({ ...options.criterionVerification, api, baseUrl: `http://127.0.0.1:${started.port}`, restartBackend: () => restartVerifiedBackend(started, options) }); }
+      finally { await api.dispose(); }
+    }
+    const failedCriterion = criterionResults.find(result => result.status === "FAIL");
+    if (failedCriterion) return { status: "FAIL", summary: `${failedCriterion.failureLayer === "qa-evidence" ? "Operational: " : ""}Mandatory criterion ${failedCriterion.criterionKey}: ${failedCriterion.summary}`, details: { criterionResults, failureLayer: failedCriterion.failureLayer }, durationMs: Date.now() - startedAt };
     return {
       status: "PASS",
       summary: `The backend started as a real process (npm start), bound to a real port, and responded to a real HTTP request on ${options.healthPath ?? "/__office_health"} (status ${started.healthStatus}${started.dbConnected ? ", database connected" : ""}).`,
-      details: { port: started.port, healthStatus: started.healthStatus, healthBody: started.healthBody },
+      details: { port: started.port, healthStatus: started.healthStatus, healthBody: started.healthBody, criterionResults },
       durationMs: Date.now() - startedAt,
     };
   } finally {
@@ -458,6 +484,7 @@ export async function runFullStackVerification(
     const browserResult = await runQABrowserVerification(projectId, {
       entryFile: options.entryFile,
       baseUrl: `http://127.0.0.1:${started.port}`,
+      criterionVerification: options.criterionVerification ? { ...options.criterionVerification, restartBackend: () => restartVerifiedBackend(started, options) } : undefined,
     });
     return {
       status: browserResult.status,
@@ -478,7 +505,7 @@ export async function runFullStackVerification(
       // developer task on a complaint ("tab switching," "button," a
       // visible-text check) it has no file type that could ever fix.
       details: browserResult.status === "FAIL"
-        ? { ...browserResult.details, failureLayer: "frontend" as const, backend: { port: started.port, healthStatus: started.healthStatus, healthBody: started.healthBody } }
+        ? { ...browserResult.details, failureLayer: browserResult.details.failureLayer ?? "frontend", backend: { port: started.port, healthStatus: started.healthStatus, healthBody: started.healthBody } }
         : { ...browserResult.details, backend: { port: started.port, healthStatus: started.healthStatus, healthBody: started.healthBody } },
       durationMs: Date.now() - startedAt,
       targetUrl: browserResult.targetUrl,

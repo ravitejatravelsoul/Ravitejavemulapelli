@@ -1,5 +1,6 @@
 import { compactFailureEvidence } from "../agents/failure-evidence.ts";
 import "server-only";
+import { executeCriterionProbes, type CriterionVerification } from "./criterion-probes.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium } from "playwright";
@@ -192,7 +193,7 @@ async function findReachablePrimaryButton(page: import("playwright").Page): Prom
  */
 export async function runQABrowserVerification(
   projectId: string,
-  options: { entryFile?: string; baseUrl?: string } = {},
+  options: { entryFile?: string; baseUrl?: string; criterionVerification?: CriterionVerification } = {},
 ): Promise<QABrowserVerificationResult> {
   const entryFile = options.entryFile ?? "index.html";
   const startedAt = Date.now();
@@ -256,7 +257,8 @@ export async function runQABrowserVerification(
     targetUrl = `${serverOrigin}/${entryFile}`;
 
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 }, serviceWorkers: "block" });
+    await page.routeWebSocket("**/*", socket => socket.close());
     activePage = page;
     await page.route("**/*", (route) => {
       const url = new URL(route.request().url());
@@ -425,7 +427,13 @@ export async function runQABrowserVerification(
       );
     }
 
+    const criterionResults = options.criterionVerification ? await executeCriterionProbes({ ...options.criterionVerification, page, api: page.context().request, baseUrl: serverOrigin }) : [];
+    const failedCriterion = criterionResults.find(result => result.status === "FAIL");
+    if (failedCriterion) return finish("FAIL", `${failedCriterion.failureLayer === "qa-evidence" ? "Operational: " : ""}Mandatory criterion ${failedCriterion.criterionKey}: ${failedCriterion.summary}`, {
+      consoleErrors, pageErrors, headingText, bodyTextBefore, bodyTextAfter, criterionResults, failureLayer: failedCriterion.failureLayer,
+    });
     return finish("PASS", "Page loaded, heading and description are present, clicking the button changed the page's visible text with no console/page errors, and every navigation destination leads to real (non-placeholder) content.", {
+      criterionResults,
       consoleErrors,
       pageErrors,
       // Real, actually-rendered page text — not the fixture/model's own

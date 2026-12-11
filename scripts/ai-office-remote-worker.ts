@@ -154,6 +154,8 @@ async function main(): Promise<void> {
 
     log("hydrating ephemeral database...");
     db = hydrateEphemeralDb(office, bundle,held?.catalog);
+    process.env.AI_OFFICE_RUNTIME_CATALOG_REVISION = held ? String(held.catalog.revision) : "";
+    process.env.AI_OFFICE_EXECUTION_MODE = "remote";
     if(held)restoreProviderTokenWindows(held.catalog.tokenWindows);
 
     // Real incident (2026-11-29): a workspace_files row left over from

@@ -6,7 +6,8 @@ import { createProjectWithIdea } from "../../domain/projects.ts";
 import { createTask } from "../../domain/tasks.ts";
 import { recordAcceptanceCriterion } from "../../domain/acceptance-criteria.ts";
 import { recordTestResult } from "../../domain/project-outputs.ts";
-import { checkAcceptanceCriteriaReadiness } from "../release-readiness.ts";
+import { checkAcceptanceCriteriaReadiness, workspaceEvidenceRevision } from "../release-readiness.ts";
+import { upsertWorkspaceFileRecord } from "../../domain/workspace.ts";
 
 process.env.OFFICE_OWNER_EMAIL = "test-owner@example.invalid";
 process.env.OFFICE_OWNER_PASSWORD_HASH = "synthetic-test-salt:synthetic-test-hash-not-a-real-scrypt-output";
@@ -29,6 +30,21 @@ function setup() {
 }
 
 describe("checkAcceptanceCriteriaReadiness", () => {
+  test("a free project cannot release with missing criteria, model-only claims, or stale revision evidence", () => {
+    const { t, project, task } = setup();
+    try {
+      t.db.prepare("UPDATE projects SET routingMode='FREE_MULTI_MODEL' WHERE id=?").run(project.id);
+      assert.equal(checkAcceptanceCriteriaReadiness(t.db, project.id).satisfied, false);
+      recordAcceptanceCriterion(t.db, { projectId: project.id, taskId: task.id, criterionKey: "edit", description: "Editing works", category: "required" });
+      recordTestResult(t.db, { projectId: project.id, taskId: task.id, status: "PASS", summary: "model claims pass", details: { criterionKey: "edit" } });
+      assert.equal(checkAcceptanceCriteriaReadiness(t.db, project.id).satisfied, false);
+      recordTestResult(t.db, { projectId: project.id, taskId: task.id, status: "PASS", summary: "actual executed probe", details: { criterionKey: "edit", evidenceSource: "EXECUTED_CRITERION_PROBE", workspaceRevision: workspaceEvidenceRevision(t.db, project.id) } });
+      assert.equal(checkAcceptanceCriteriaReadiness(t.db, project.id).satisfied, true);
+      upsertWorkspaceFileRecord(t.db, { projectId: project.id, path: "server.js", sizeBytes: 50, roleId: "backend-developer", taskId: task.id });
+      assert.equal(checkAcceptanceCriteriaReadiness(t.db, project.id).satisfied, false, "changing the deliverable invalidates old evidence");
+    } finally { t.close(); }
+  });
+
   test("a project with no recorded criteria is vacuously satisfied — never a new blocker for an older/legacy project", () => {
     const { t, project } = setup();
     const result = checkAcceptanceCriteriaReadiness(t.db, project.id);

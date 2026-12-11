@@ -19,6 +19,7 @@ export interface FileCandidate {
 }
 
 export interface SelectRelevantFilesInput {
+  relatedTaskIds?: readonly string[];
   files: FileCandidate[];
   taskId: string;
   taskTitle: string;
@@ -46,12 +47,13 @@ function extensionOf(path: string): string {
 }
 
 /** Case-insensitive substring/keyword scoring — never a regex over untrusted content, just simple text containment against a short, bounded set of signals. */
-function scoreFile(file: FileCandidate, taskId: string, lowerTitle: string, lowerFailures: string[]): number {
+function scoreFile(file: FileCandidate, taskId: string, lowerTitle: string, lowerFailures: string[], relatedTaskIds: readonly string[] = []): number {
   let score = 0;
 
   // Strongest signal: this exact task already produced/touched this file —
   // a retry almost always needs to see (and usually keep) what it built.
   if (file.lastModifiedByTaskId === taskId) score += 100;
+  else if (file.lastModifiedByTaskId && relatedTaskIds.includes(file.lastModifiedByTaskId)) score += 75;
 
   const lowerPath = file.path.toLowerCase();
 
@@ -96,7 +98,7 @@ export function selectRelevantFiles(input: SelectRelevantFilesInput): SelectRele
   const lowerFailures = input.failingChecks.map((f) => f.toLowerCase());
 
   const scored = input.files
-    .map((file, index) => ({ file, index, score: scoreFile(file, input.taskId, lowerTitle, lowerFailures) }))
+    .map((file, index) => ({ file, index, score: scoreFile(file, input.taskId, lowerTitle, lowerFailures, input.relatedTaskIds) }))
     .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
 
   const selected = scored.slice(0, input.maxFiles);
@@ -114,6 +116,12 @@ const LOCAL_REFERENCE_PATTERN = /(?:href|src)\s*=\s*["']([^"':]+?)["']|from\s+["
 /** Extracts locally-referenced file paths from one file's content — used to pull in a selected anchor file's direct dependencies (Part 5's "imports/references where safely detectable") without ever executing or fully parsing the file. */
 export function extractLocalReferences(content: string): string[] {
   const refs = new Set<string>();
+  try {
+    const manifest = JSON.parse(content);
+    if (typeof manifest.main === "string") refs.add(manifest.main.replace(/^\.\//, ""));
+    const entry = typeof manifest.scripts?.start === "string" ? manifest.scripts.start.match(/(?:^|\s)node(?:\s+--[\w=.-]+)*\s+([^\s;&|]+)/)?.[1] : undefined;
+    if (entry) refs.add(entry.replace(/^\.\//, ""));
+  } catch { /* Not a JSON package manifest. */ }
   for (const match of content.matchAll(LOCAL_REFERENCE_PATTERN)) {
     const raw = (match[1] ?? match[2] ?? "").trim();
     if (!raw || raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") || raw.startsWith("//")) continue;

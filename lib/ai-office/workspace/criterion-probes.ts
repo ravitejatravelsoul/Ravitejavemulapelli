@@ -1,0 +1,116 @@
+import "server-only";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import type { Page, APIRequestContext } from "playwright";
+
+const selector = z.string().min(1).max(300), text = z.string().max(4000);
+const stepSchema = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("navigate"), path: z.string().max(500) }),
+  z.object({ op: z.literal("fill"), selector, value: text }),
+  z.object({ op: z.literal("click"), selector }),
+  z.object({ op: z.literal("select"), selector, value: text }),
+  z.object({ op: z.literal("expectText"), selector, text, exact: z.boolean().optional() }),
+  z.object({ op: z.literal("expectCount"), selector, count: z.number().int().nonnegative().max(10000) }),
+  z.object({ op: z.literal("request"), path: z.string().max(500), method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), body: z.unknown().optional(), headers: z.record(z.string(), z.string()).optional(), status: z.number().int().min(100).max(599), save: z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,40}$/), z.string().max(150)).optional() }),
+  z.object({ op: z.literal("expectJson"), path: z.string().max(150), equals: z.unknown() }),
+  z.object({ op: z.literal("reload") }),
+  z.object({ op: z.literal("restartBackend") }),
+]);
+const probeSchema = z.object({ steps: z.array(stepSchema).min(1).max(40) }).strict();
+export interface CriterionProbeClaim { status: string; details?: Record<string, unknown> }
+export interface CriterionProbeResult {
+  criterionKey: string; status: "PASS" | "FAIL"; summary: string; assertions: number; stepsExecuted: number; durationMs: number;
+  failureLayer?: "frontend" | "backend" | "qa-evidence";
+}
+export interface CriterionVerification {
+  criteria: Array<{ criterionKey: string }>; claims: CriterionProbeClaim[];
+  restartBackend?: () => Promise<void>;
+}
+
+function atPath(data: unknown, path: string): unknown {
+  if (!path || path === "$") return data;
+  let current = data;
+  for (const key of path.replace(/^\$\./, "").split(".")) {
+    if (!current || typeof current !== "object" || !Object.hasOwn(current, key)) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
+/** Model-authored data, interpreted by trusted code. No eval, shell, arbitrary
+ * URLs or claimed PASS statuses. Only observed assertions become evidence. */
+export async function executeCriterionProbes(options: CriterionVerification & {
+  page?: Page; api: APIRequestContext; baseUrl: string;
+}): Promise<CriterionProbeResult[]> {
+  const results: CriterionProbeResult[] = [], deadline = Date.now() + 90000;
+  for (const criterion of options.criteria) {
+    const started = Date.now(); let assertions = 0, stepsExecuted = 0;
+    let layer: CriterionProbeResult["failureLayer"] = "qa-evidence";
+    const claim = options.claims.find(c => c.details?.criterionKey === criterion.criterionKey);
+    const parsed = probeSchema.safeParse(claim?.details?.probe);
+    if (!parsed.success) {
+      results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary: "QA must supply a bounded executable probe for this mandatory criterion; self-reported PASS is not evidence.", assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer });
+      continue;
+    }
+    const vars: Record<string, unknown> = Object.create(null); vars.runId = randomUUID().replace(/-/g, "");
+    let responseJson: unknown;
+    const expand = (value: unknown): unknown => {
+      if (typeof value === "string") {
+        const match = value.match(/^\{\{(\w+)\}\}$/); if (match && Object.hasOwn(vars, match[1])) return vars[match[1]];
+        return value.replace(/\{\{(\w+)\}\}/g, (_, key: string) => { if (!Object.hasOwn(vars, key)) throw Error("Unknown probe variable"); return String(vars[key]); });
+      }
+      if (Array.isArray(value)) return value.map(expand);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, expand(v)]));
+      return value;
+    };
+    const urlFor = (path: string) => {
+      const url = new URL(String(expand(path)), options.baseUrl);
+      if (!path.startsWith("/") || url.origin !== new URL(options.baseUrl).origin) throw Error("Probe URL must stay on this isolated application's origin");
+      return url.href;
+    };
+    try {
+      for (const step of parsed.data.steps) {
+        if (Date.now() > deadline) throw Error("Bounded acceptance verification window exhausted");
+        stepsExecuted++;
+        layer = ["request", "expectJson", "restartBackend"].includes(step.op) ? "backend" : "frontend";
+        if (step.op === "request") {
+          const response = await options.api.fetch(urlFor(step.path), { method: step.method, data: expand(step.body), headers: expand(step.headers) as Record<string, string> | undefined, timeout: 4000, maxRedirects: 0 });
+          assertions++;
+          if (response.status() !== step.status) throw Error(`API expected HTTP ${step.status}, observed ${response.status()}`);
+          responseJson = await response.json().catch(() => null);
+          for (const [name, path] of Object.entries(step.save ?? {})) { const value = atPath(responseJson, path); if (value === undefined) throw Error("Missing response field requested by probe"); vars[name] = value; }
+        } else if (step.op === "expectJson") {
+          assertions++;
+          if (!isDeepStrictEqual(atPath(responseJson, step.path), expand(step.equals))) throw Error(`API assertion failed at field ${step.path || "$"}`);
+        } else if (step.op === "restartBackend") {
+          if (!options.restartBackend) throw Error("Backend restart is unavailable for this deliverable");
+          await options.restartBackend();
+        } else {
+          const page = options.page; if (!page) throw Error("This probe requires a planned browser deliverable");
+          if (step.op === "navigate") await page.goto(urlFor(step.path), { waitUntil: "domcontentloaded", timeout: 5000 });
+          else if (step.op === "reload") await page.reload({ waitUntil: "domcontentloaded", timeout: 5000 });
+          else if (step.op === "fill") await page.locator(step.selector).fill(String(expand(step.value)), { timeout: 2000 });
+          else if (step.op === "click") await page.locator(step.selector).click({ timeout: 2000 });
+          else if (step.op === "select") await page.locator(step.selector).selectOption(String(expand(step.value)), { timeout: 2000 });
+          else {
+            assertions++;
+            const until = Math.min(Date.now() + 2000, deadline); let matched = false;
+            do {
+              if (step.op === "expectCount") matched = await page.locator(step.selector).count() === step.count;
+              else { const actual = await page.locator(step.selector).innerText({ timeout: 500 }); const expected = String(expand(step.text)); matched = step.exact ? actual === expected : actual.includes(expected); }
+              if (!matched) await page.waitForTimeout(50);
+            } while (!matched && Date.now() < until);
+            if (!matched) throw Error(`Browser assertion failed for ${step.selector}`);
+          }
+        }
+      }
+      if (!assertions) { layer = "qa-evidence"; throw Error("Probe did not execute any assertion"); }
+      results.push({ criterionKey: criterion.criterionKey, status: "PASS", summary: "Mandatory criterion probe executed and all observed assertions passed.", assertions, stepsExecuted, durationMs: Date.now() - started });
+    } catch (error) {
+      const summary = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Criterion probe failed";
+      results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary, assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer });
+    }
+  }
+  return results;
+}

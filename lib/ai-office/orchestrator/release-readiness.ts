@@ -1,5 +1,9 @@
 import "server-only";
 import type { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
+import { getProject } from "../domain/projects.ts";
+import { listWorkspaceFileRecords } from "../domain/workspace.ts";
+import { listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { listRequiredAcceptanceCriteria, type AcceptanceCriterionRow } from "../domain/acceptance-criteria.ts";
 import { listTestResultsForProject } from "../domain/project-outputs.ts";
 
@@ -22,9 +26,14 @@ import { listTestResultsForProject } from "../domain/project-outputs.ts";
  * criteria.
  */
 export interface ReleaseReadinessResult {
+  reason?: string;
   satisfied: boolean;
   /** Every REQUIRED criterion that has no matching PASS evidence — empty when satisfied is true. */
   unmetCriteria: AcceptanceCriterionRow[];
+}
+
+export function workspaceEvidenceRevision(db: DatabaseSync, projectId: string): string {
+  return createHash("sha256").update(JSON.stringify(listWorkspaceFileRecords(db, projectId))).digest("hex");
 }
 
 function latestPassedCriterionKeys(db: DatabaseSync, projectId: string): Set<string> {
@@ -37,7 +46,9 @@ function latestPassedCriterionKeys(db: DatabaseSync, projectId: string): Set<str
   for (const result of listTestResultsForProject(db, projectId)) {
     let criterionKey: unknown;
     try {
-      criterionKey = result.details ? (JSON.parse(result.details) as { criterionKey?: unknown }).criterionKey : undefined;
+      const details = result.details ? JSON.parse(result.details) : {};
+      criterionKey = details.criterionKey;
+      if (getProject(db, projectId)?.routingMode === "FREE_MULTI_MODEL" && (details.evidenceSource !== "EXECUTED_CRITERION_PROBE" || details.workspaceRevision !== workspaceEvidenceRevision(db, projectId))) continue;
     } catch {
       continue;
     }
@@ -54,6 +65,9 @@ function latestPassedCriterionKeys(db: DatabaseSync, projectId: string): Set<str
 }
 
 export function checkAcceptanceCriteriaReadiness(db: DatabaseSync, projectId: string): ReleaseReadinessResult {
+  if (getProject(db, projectId)?.routingMode === "FREE_MULTI_MODEL" && listAcceptanceCriteriaForProject(db, projectId).length === 0) {
+    return { satisfied: false, unmetCriteria: [], reason: "Acceptance criteria are missing; reconcile the product requirements before release. Missing records cannot authorize a vacuous PASS." };
+  }
   const required = listRequiredAcceptanceCriteria(db, projectId);
   if (required.length === 0) return { satisfied: true, unmetCriteria: [] };
 

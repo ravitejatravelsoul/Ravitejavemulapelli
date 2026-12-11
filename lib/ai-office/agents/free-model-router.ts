@@ -184,6 +184,12 @@ export function selectFreeModel(db: DatabaseSync, input: SelectFreeModelInput): 
 }
 
 export interface CandidateEvaluation {
+  state: {
+    registryEnabled: boolean; providerEnabled: boolean; providerConfigured: boolean;
+    freeEligibility: ReturnType<typeof getFreeEligibility>; freeAllowlisted: boolean; qualified: boolean;
+    capabilities: string[]; structuredOutput: boolean; health: string; recentFailureCount: number;
+    rateLimitedUntil: number | null; contextWindow: number | null; avoided: boolean;
+  };
   provider: string;
   modelId: string;
   eligible: boolean;
@@ -208,7 +214,14 @@ export function explainFreeModelCandidates(db: DatabaseSync, input: SelectFreeMo
   const now = Date.now();
   return listModelRegistryEntries(db).map((row) => {
     const reason = !isProviderEnabled(db, row.provider) ? `provider "${row.provider}" is disabled office-wide` : rejectionReason(row, input, now);
-    return { provider: row.provider, modelId: row.modelId, eligible: reason === null, reason: reason ?? "eligible" };
+    return { provider: row.provider, modelId: row.modelId, eligible: reason === null, reason: reason ?? "eligible", state: {
+      registryEnabled: !!row.enabled, providerEnabled: isProviderEnabled(db, row.provider),
+      providerConfigured: row.provider === "ollama" || getFreeProviderConfig(row.provider as "groq" | "gemini" | "openrouter").configured,
+      freeEligibility: getFreeEligibility(row.provider, row.modelId), freeAllowlisted: isFreeModelAllowed(row.provider, row.modelId),
+      qualified: !!row.qualified, capabilities: parseCapabilities(row.capabilities), structuredOutput: !!row.structuredOutput,
+      health: row.health, recentFailureCount: row.recentFailureCount, rateLimitedUntil: row.rateLimitedUntil,
+      contextWindow: row.contextWindow, avoided: !!input.avoid?.has(`${row.provider}:${row.modelId}`),
+    } };
   });
 }
 

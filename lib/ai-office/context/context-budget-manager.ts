@@ -1,5 +1,6 @@
 import "server-only";
 import type { DatabaseSync } from "node:sqlite";
+import { listTaskDependencies } from "../domain/tasks.ts";
 // Relative + extension-explicit — see lib/ai-office/db/client.ts's comment.
 import type { AgentRoleRow } from "../domain/agent-roles.ts";
 import type { TaskRow } from "../domain/tasks.ts";
@@ -111,7 +112,8 @@ async function selectAndReadFiles(
   // strongly-scored anchor file's own dependency doesn't get crowded out
   // by the Nth-ranked, otherwise-unrelated file.
   const anchorBudget = Math.max(1, budget.maxFiles - 1);
-  const anchors = selectRelevantFiles({ files: candidates, taskId, taskTitle, failingChecks, maxFiles: anchorBudget });
+  const relatedTaskIds = listTaskDependencies(db, taskId).map(dependency => dependency.dependsOnTaskId);
+  const anchors = selectRelevantFiles({ files: candidates, taskId, taskTitle, failingChecks, relatedTaskIds, maxFiles: anchorBudget });
 
   const selectedSet = new Set(anchors.selectedPaths);
   const excludedSet = new Set(anchors.excludedPaths);

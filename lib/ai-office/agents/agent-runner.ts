@@ -39,7 +39,7 @@ import {
 } from "../domain/project-outputs.ts";
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
 import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria, listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
-import { checkAcceptanceCriteriaReadiness } from "../orchestrator/release-readiness.ts";
+import { checkAcceptanceCriteriaReadiness, workspaceEvidenceRevision } from "../orchestrator/release-readiness.ts";
 import { getFreeTierConservativeInputCeiling } from "../context/capability-budgets.ts";
 import { attemptTaskDecomposition } from "../orchestrator/task-decomposition.ts";
 import { recordAiUsage } from "../domain/budget.ts";
@@ -558,6 +558,8 @@ async function runFreeModelWithFallback(
  * file, a `VERIFIED` delivery state, and no unresolved failure.
  */
 function checkReleaseReadiness(db: DatabaseSync, projectId: string, releaseTaskId: string): { ready: true } | { ready: false; reason: string } {
+  const criteria = checkAcceptanceCriteriaReadiness(db, projectId);
+  if (!criteria.satisfied) return { ready: false, reason: `Operational: Release blocked: ${criteria.reason ?? `missing current executed acceptance evidence for ${criteria.unmetCriteria.map(c => c.criterionKey).join(", ")}`}.` };
   const workspace = getWorkspace(db, projectId);
   if (!workspace) return { ready: true };
 
@@ -1525,6 +1527,7 @@ export async function executeTask(
   } else if (isFreeRouting(project)) {
     const capability = freeCapabilities[0]!;
     const repeatedFailureAvoid = modelsToAvoidOnRepeatedFailure(db, task.id);
+    let rotationRelaxed = false;
     freeModelSelection = freeContext?.ok ? selectFreeModel(db, {
       capability, requiredCapabilities: freeCapabilities,
       estimatedInputTokens: freeContext.telemetry.estimatedInputTokens,
@@ -1543,7 +1546,20 @@ export async function executeTask(
         estimatedInputTokens: freeContext.telemetry.estimatedInputTokens,
         estimatedOutputTokens: freeContext.allowedOutputTokens,
       }) : null;
+      rotationRelaxed = freeModelSelection !== null;
     }
+    recordEvent(db, { projectId: project.id, type: "model.routing_evaluated", actor: "system", payload: {
+      taskId: task.id, roleId: role.id, capability, requiredCapabilities: freeCapabilities,
+      catalogRevision: process.env.AI_OFFICE_RUNTIME_CATALOG_REVISION ? Number(process.env.AI_OFFICE_RUNTIME_CATALOG_REVISION) : null,
+      runtime: { executionMode: process.env.AI_OFFICE_EXECUTION_MODE ?? "local", platform: process.platform, node: process.version, claudeEnabled: process.env.AI_OFFICE_CLAUDE_ENABLED === "true" },
+      budgetAuthorized: budgetDecision.authorized, freeOnly: true,
+      estimatedInputTokens: freeContext?.telemetry.estimatedInputTokens ?? null, reservedOutputTokens: freeContext?.telemetry.allowedOutputTokens ?? null,
+      contextBlocked: !freeContext?.ok, workPackage: task.workPackage ? JSON.parse(task.workPackage) : null,
+      attemptNumber: attempt.attemptNumber, retryBaseline: task.retryBaselineAttemptCount,
+      rotationAvoid: [...repeatedFailureAvoid], rotationRelaxed,
+      candidates: explainFreeModelCandidates(db, { capability, requiredCapabilities: freeCapabilities, estimatedInputTokens: freeContext?.telemetry.estimatedInputTokens, estimatedOutputTokens: freeContext?.telemetry.allowedOutputTokens, avoid: rotationRelaxed ? undefined : repeatedFailureAvoid }),
+      selected: freeModelSelection ? { provider: freeModelSelection.provider, model: freeModelSelection.modelId } : null,
+    } });
     if (!freeModelSelection) {
       // Real gap closure (2026-12-02): this used to report the identical
       // generic "no eligible model" message regardless of WHY
@@ -2135,10 +2151,14 @@ export async function executeTask(
     let finalDetails: Record<string, unknown>;
     let finalDurationMs: number;
     let verification: { status: "PASS" | "FAIL"; summary: string; details: Record<string, unknown>; durationMs: number; targetUrl: string };
+    const criterionVerification = {
+      criteria: (context.acceptanceCriteria ?? []).filter(c => c.category === "required").map(c => ({ criterionKey: c.key })),
+      claims: result.output.testResults,
+    };
 
     if (projectPlannedBrowserDeliverable && projectPlannedBackendDeliverable) {
       const { runFullStackVerification } = await import("../workspace/backend-verification.ts");
-      const fullStack = await runFullStackVerification(project.id);
+      const fullStack = await runFullStackVerification(project.id, { criterionVerification });
       verification = fullStack;
       finalStatus = fullStack.status;
       finalSummary = fullStack.summary;
@@ -2158,14 +2178,14 @@ export async function executeTask(
       // ever resolved when a qa-agent task with a real browser deliverable
       // is actually executed — which never happens when operational mode
       // is disabled.
-      verification = await (await import("../workspace/qa-browser-verification.ts")).runQABrowserVerification(project.id);
+      verification = await (await import("../workspace/qa-browser-verification.ts")).runQABrowserVerification(project.id, { criterionVerification });
       finalStatus = verification.status;
       finalSummary = verification.summary;
       finalDetails = verification.details;
       finalDurationMs = verification.durationMs;
     } else {
       const { runBackendVerification } = await import("../workspace/backend-verification.ts");
-      const backendVerification = await runBackendVerification(project.id);
+      const backendVerification = await runBackendVerification(project.id, { criterionVerification });
       verification = { ...backendVerification, targetUrl: "" };
       finalStatus = backendVerification.status;
       finalSummary = backendVerification.status === "FAIL" ? `Backend verification failed: ${backendVerification.summary}` : backendVerification.summary;
@@ -2238,7 +2258,11 @@ export async function executeTask(
       output: {
         ...result.output,
         summary: finalSummary,
-        testResults: [testResult],
+        testResults: [testResult, ...((verification.details.criterionResults ?? []) as import("../workspace/criterion-probes.ts").CriterionProbeResult[]).map(probe => ({
+          kind: "test-result" as const, status: probe.status, summary: probe.summary,
+          details: { ...probe, evidenceSource: "EXECUTED_CRITERION_PROBE", workspaceRevision: workspaceEvidenceRevision(db, project.id) },
+          durationMs: probe.durationMs, targetUrl: verification.targetUrl,
+        }))],
         failure: finalStatus === "FAIL" ? { reason: finalSummary } : undefined,
       },
       usage: result.usage,
@@ -2306,6 +2330,9 @@ export async function executeTask(
   // browser run just because that run has no notion of this project's
   // specific criterion keys.
   const hadRealQaVerification = (result.raw as { realQaVerification?: boolean } | undefined)?.realQaVerification === true;
+  if (isFreeRouting(project) && !(result.raw as { realQaVerification?: boolean } | undefined)?.realQaVerification) {
+    result = { ...result, output: { ...result.output, testResults: result.output.testResults.map(test => ({ ...test, details: { ...test.details, evidenceSource: "MODEL_REVIEW" } })) } };
+  }
   const effectiveOutput =
     role.id === "qa-agent" && result.status === "SUCCEEDED" && !hadRealQaVerification
       ? applyRequiredCriteriaBackstop(db, project.id, result.output)
@@ -2710,7 +2737,7 @@ function advanceProjectStatus(db: DatabaseSync, projectId: string): void {
       projectId,
       type: "project.release_readiness_blocked",
       actor: "system",
-      payload: { unmetCriteria: readiness.unmetCriteria.map((c) => ({ key: c.criterionKey, description: c.description })) },
+      payload: { reason: readiness.reason, unmetCriteria: readiness.unmetCriteria.map((c) => ({ key: c.criterionKey, description: c.description })) },
     });
   }
 }
