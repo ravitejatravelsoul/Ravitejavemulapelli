@@ -189,6 +189,11 @@ export async function buildTaskContext(
   // scoped away. See TaskContext.authoritativeUserRequest's docblock.
   const idea = getProjectIdea(db, task.projectId);
   const project = getProject(db, task.projectId);
+  // Explicit owner decisions are authoritative clarifications for every role,
+  // not model-authored assumptions hidden behind the project-memory input tag.
+  const ownerClarifications = listDecisionsForProject(db, task.projectId)
+    .filter(decision => decision.type === "decision" && decision.madeBy === project?.ownerId)
+    .map(decision => `Owner clarification: ${decision.summary}`);
   const remediationContext = await buildRemediationContext(db, task, role, options.attemptNumber ?? 1);
 
   // Token-aware decomposition (task-decomposition.ts): a work-package
@@ -214,7 +219,7 @@ export async function buildTaskContext(
     roleId: role.id,
     taskTitle: task.title,
     projectSummary: memory?.summary ?? "",
-    authoritativeUserRequest: idea?.rawText ?? "",
+    authoritativeUserRequest: [idea?.rawText ?? "", ...ownerClarifications].filter(Boolean).join("\n\n"),
     projectTitle: project?.title ?? "",
     remediationContext,
     relevantArtifacts,

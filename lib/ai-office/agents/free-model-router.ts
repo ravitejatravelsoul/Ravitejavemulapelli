@@ -82,7 +82,7 @@ function rejectionReason(row: ModelRegistryRow, input: SelectFreeModelInput, now
   // unconditional reopen, since a genuine real success is still required
   // to actually reset `recentFailureCount`/health back to normal.
   if (row.recentFailureCount >= 3 && (!row.rateLimitedUntil || row.rateLimitedUntil > now)) {
-    return `circuit breaker tripped (recentFailureCount=${row.recentFailureCount}, no active cooldown to recover from)`;
+    return `circuit breaker tripped (recentFailureCount=${row.recentFailureCount}, ${row.rateLimitedUntil ? `recovery cooldown until ${new Date(row.rateLimitedUntil).toISOString()}` : "no recovery cooldown recorded"})`;
   }
   if (row.health === "UNAVAILABLE" && row.rateLimitedUntil && row.rateLimitedUntil > now) return `health UNAVAILABLE, rate-limited until ${new Date(row.rateLimitedUntil).toISOString()}`;
   if (row.health === "UNAVAILABLE" && !row.rateLimitedUntil) return "health UNAVAILABLE with no active cooldown to recover from";
