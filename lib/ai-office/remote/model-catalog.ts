@@ -168,6 +168,7 @@ function isLeaseStale(lease: { expiresAt: number }): boolean {
 }
 
 export async function acquireModelCatalog(config:RemoteRuntimeConfig){
+  for (let attempt=1;attempt<=3;attempt++) {
   const {catalog,sha}=await readModelCatalog(config);
   if(!catalog||!sha)throw new Error("Remote model catalog is not synchronized");
   if(catalog.lease && !isLeaseStale(catalog.lease)){
@@ -179,17 +180,16 @@ export async function acquireModelCatalog(config:RemoteRuntimeConfig){
   try {
     result=await new GitHubClient(config).putFile(CATALOG_PATH,JSON.stringify(reserved),{message:"chore(routing): acquire office model lease",expectedSha:sha});
   } catch (error) {
-    // The narrower, real race: both readers saw `lease: null` and both
-    // tried to acquire at once. GitHub's own CAS already decided who
-    // wins (the loser's `sha` is stale) — reported the same way as the
-    // "already visibly leased" case above, since both mean the exact
-    // same thing to a caller: not this worker's turn, try again later.
-    if (error instanceof GitHubContentConflictError) {
-      throw new ModelCatalogLeasedError("Remote routing catalog acquire lost a real race with another concurrent worker — retry after that worker completes.");
-    }
+    // An unrelated project-state commit can also race GitHub's branch CAS.
+    // Re-read before calling it a live lease: the next iteration still refuses
+    // an actual holder, while an unleased catalog gets a bounded fresh CAS.
+    // Never retry a stale outcome commit or overwrite another worker's lease.
+    if (error instanceof GitHubContentConflictError && attempt<3) continue;
     throw error;
   }
   return {catalog:reserved,sha:result.sha};
+  }
+  throw new Error("Model catalog acquisition exhausted its bounded conflict retries");
 }
 export async function commitModelCatalog(config:RemoteRuntimeConfig, held:Awaited<ReturnType<typeof acquireModelCatalog>>, db:DatabaseSync){
   const updated=exportModelCatalog(db,held.catalog.revision+1);

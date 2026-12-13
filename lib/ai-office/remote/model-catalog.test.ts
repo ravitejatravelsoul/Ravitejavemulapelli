@@ -4,6 +4,37 @@ import { hydrateEphemeralDb, DEFAULT_OFFICE_REMOTE_STATE } from "./remote-state-
 import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility, ModelCatalogLeasedError } from "./model-catalog.ts";
 import { upsertModelRegistryEntry, recordModelOutcome } from "../domain/model-registry.ts";
 import { selectFreeModel } from "../agents/free-model-router.ts";
+import { GitHubContentConflictError } from "./github-client.ts";
+
+test("an unrelated branch-write conflict re-reads an unleased catalog and acquires without changing model health", async()=>{
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null), original=globalThis.fetch;
+  upsertModelRegistryEntry(db,{provider:"groq",modelId:"unchanged-health",displayName:"Existing model",capabilities:["CODING"]});
+  for(let i=0;i<3;i++)recordModelOutcome(db,"groq","unchanged-health",{succeeded:false});
+  const base=exportModelCatalog(db);let content=JSON.stringify(base),reads=0,writes=0;
+  globalThis.fetch=async(_url,init)=>{
+    if(!init?.method||init.method==="GET"){reads++;return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha:"same-catalog-sha"});}
+    writes++;if(writes===1)return new Response("unrelated project advanced branch",{status:409});
+    const body=JSON.parse(String(init.body));assert.equal(body.sha,"same-catalog-sha");content=Buffer.from(body.content,"base64").toString();
+    return Response.json({content:{sha:"held-sha"}});
+  };
+  try{
+    const held=await acquireModelCatalog({token:"test",owner:"test",repo:"test",branch:"test"});
+    assert.equal(reads,2);assert.equal(writes,2);assert.equal(held.sha,"held-sha");
+    assert.deepEqual(held.catalog.models,base.models);assert.ok(held.catalog.lease);
+  }finally{globalThis.fetch=original;db.close();}
+});
+
+test("persistent catalog conflicts are bounded and are never called proof of another live worker",async()=>{
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null),original=globalThis.fetch,content=JSON.stringify(exportModelCatalog(db));let writes=0;
+  globalThis.fetch=async(_url,init)=>{
+    if(!init?.method||init.method==="GET")return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha:"unchanged-sha"});
+    writes++;return new Response("conflict",{status:409});
+  };
+  try{
+    await assert.rejects(acquireModelCatalog({token:"test",owner:"test",repo:"test",branch:"test"}),GitHubContentConflictError);
+    assert.equal(writes,3);
+  }finally{globalThis.fetch=original;db.close();}
+});
 
 test("remote catalog roundtrip preserves existing gates, cooldown, failures and real recovery",()=>{
   const saved={...process.env};Object.assign(process.env,{GROQ_API_KEY:"test-key",AI_OFFICE_GROQ_FREE_TIER_CONFIRMED:"true",AI_OFFICE_GROQ_FREE_MODELS:"test-model"});
@@ -99,18 +130,20 @@ test("acquireModelCatalog automatically reclaims a lease past its own recorded e
 // bug, so it crashed instead of deferring gracefully.
 test("acquireModelCatalog reports a real concurrent-acquire race as ModelCatalogLeasedError, not a bare conflict error",async()=>{
   const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null);
-  const content=JSON.stringify(exportModelCatalog(db));
+  let content=JSON.stringify(exportModelCatalog(db));
   const original=globalThis.fetch;
-  // Both readers see lease:null (the real sha); every PUT is told its sha is stale, simulating losing the race to a concurrent acquirer.
+  // The competing acquirer actually publishes its live lease before our CAS
+  // loses. A fresh read must respect it rather than overwrite its reservation.
   globalThis.fetch=async(_url,init)=>{
     if(!init?.method||init.method==="GET")return Response.json({content:Buffer.from(content).toString("base64"),encoding:"base64",sha:"real-sha"});
+    content=JSON.stringify({...exportModelCatalog(db),lease:{id:"other-live-worker",expiresAt:Date.now()+60000}});
     return new Response("conflict",{status:409});
   };
   const config={token:"test",owner:"test",repo:"test",branch:"test"};
   try{
     await assert.rejects(acquireModelCatalog(config),(error:unknown)=>{
       assert.ok(error instanceof ModelCatalogLeasedError,"a lost CAS race must be reported the same recoverable way as an already-visible lease");
-      assert.match((error as Error).message,/race/i);
+      assert.match((error as Error).message,/leased/i);
       return true;
     });
   }finally{globalThis.fetch=original;db.close();}

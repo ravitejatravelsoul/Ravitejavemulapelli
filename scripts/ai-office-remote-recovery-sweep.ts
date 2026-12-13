@@ -1,6 +1,6 @@
 import "server-only";
-import { hasRecoverableRemoteWork } from "../lib/ai-office/remote/recovery-eligibility.ts";
-import { hydrateEphemeralDb, readOfficeState, readProjectBundle, remoteClientFromEnv } from "../lib/ai-office/remote/remote-state-store.ts";
+import { findRecoverableRemoteProjects } from "../lib/ai-office/remote/recovery-eligibility.ts";
+import { readOfficeState, readProjectBundle, remoteClientFromEnv } from "../lib/ai-office/remote/remote-state-store.ts";
 import { readProjectsIndex } from "../lib/ai-office/remote/remote-dashboard-store.ts";
 import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-client.ts";
 
@@ -24,7 +24,7 @@ import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-cli
  * recognizes both; the runner performs the actual bounded recovery.
  *
  * Bounded and cheap by construction: reads `projects-index.json` once,
- * then one project-bundle read per IN_PROGRESS project (no ephemeral-DB
+ * then one project-bundle read per indexed project (no ephemeral-DB
  * writes, no flush, no npm install of anything beyond what's already in
  * node_modules — this script needs no Playwright, unlike the worker).
  */
@@ -66,31 +66,22 @@ async function main(): Promise<void> {
   }
 
   const index = await readProjectsIndex(remoteConfig);
-  const inProgress = index.filter((p) => p.status === "IN_PROGRESS");
-  if (inProgress.length === 0) {
-    log("no IN_PROGRESS remote projects — nothing to sweep.");
+  if (index.length === 0) {
+    log("no indexed remote projects — nothing to sweep.");
     return;
   }
 
   const gh = new GitHubClient(remoteConfig);
   let dispatched = 0;
-
-  for (const entry of inProgress) {
-    const { bundle } = await readProjectBundle(remoteConfig, entry.id);
-    if (!bundle) continue;
-
-    const db = hydrateEphemeralDb(office, bundle);
-    let recoverable: boolean;
-    try { recoverable = hasRecoverableRemoteWork(db, entry.id); }
-    finally { db.close(); }
-    if (!recoverable) continue;
+  const recoverable = await findRecoverableRemoteProjects(office, index, async id => (await readProjectBundle(remoteConfig, id)).bundle);
+  for (const entry of recoverable) {
 
     log(`project ${entry.id} ("${entry.title}") has pending or expired-lease work — dispatching serialized recovery.`);
     await gh.dispatchWorkflow("ai-office-remote-worker.yml", { projectId: entry.id, taskId: "", runId: crypto.randomUUID(), action: "continue" });
     dispatched += 1;
   }
 
-  log(`sweep complete — ${dispatched} recovery dispatch(es) out of ${inProgress.length} IN_PROGRESS project(s).`);
+  log(`sweep complete — ${dispatched} recovery dispatch(es) out of ${index.length} authoritative project bundle(s).`);
 }
 
 main().catch((error) => {
