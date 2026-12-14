@@ -31,3 +31,23 @@ export function hasRecoverableRemoteWork(db: DatabaseSync, projectId: string, as
   return findEligibleTasks(db, asOf).some(task => task.projectId === projectId) ||
     findStaleLeasedTasks(db, asOf).some(task => task.projectId === projectId && task.status === "IN_PROGRESS");
 }
+
+
+/** Choose one durable pending project by least recent task activity. A busy
+ * catalog loser must not depend on the next scheduled sweep while the winner
+ * repeatedly dispatches itself. No queue state, task mutation or model call. */
+export async function chooseNextRemoteProject(office: OfficeRemoteState, index: Array<{ id: string }>, readBundle: (id: string) => Promise<ProjectBundle | null>): Promise<string | null> {
+  if (office.state !== "OPEN") return null;
+  const candidates: Array<{ id: string; lastActivity: number }> = [];
+  for (const id of new Set(index.map(entry => entry.id))) {
+    const bundle = await readBundle(id);
+    const project = bundle?.tables.projects?.find(row => row.id === id);
+    if (!bundle || !project || !(project.routingMode === "FREE_MULTI_MODEL" || (project.provider === "simulated" && project.aiMode === "SIMULATED"))) continue;
+    const db = hydrateEphemeralDb(office, bundle);
+    try {
+      if (hasRecoverableRemoteWork(db, id)) candidates.push({ id, lastActivity: Math.max(0, ...(bundle.tables.tasks ?? []).map(row => Number(row.updatedAt) || 0)) });
+    } finally { db.close(); }
+  }
+  candidates.sort((a,b) => a.lastActivity - b.lastActivity || a.id.localeCompare(b.id));
+  return candidates[0]?.id ?? null;
+}

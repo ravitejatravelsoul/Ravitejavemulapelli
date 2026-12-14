@@ -188,3 +188,14 @@ valid select still executes, wrong assertions remain frontend failures and HTTP
 404 remains backend failure. Full local tests: 1264 pass, zero fail, 27 local
 Docker skips. Fresh E2E and Docker validation are being completed before pinning
 and supported audited retries of the same blocked QA tasks.
+
+
+Live contention evidence showed D worker 49397372543 and G worker 49397411932
+exiting after their bounded catalog wait while B held the lease for real browser
+QA (49397333832). B then dispatched only itself. Continuation now reads current
+owner controls and authoritative indexed bundles, chooses exactly one eligible
+project by least recent task activity, and dispatches that existing project.
+This reuses recovery eligibility and the existing worker workflow; there is no
+new queue, state reset, scheduler, paid execution or project creation. Closed,
+paused, blocked, active-leased and unsupported paid-mode work stays gated. A
+completed project can hand off execution capacity to another waiting project.

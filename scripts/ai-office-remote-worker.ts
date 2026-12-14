@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { runOneCycle } from "../lib/ai-office/runner/runner.ts";
-import { findEligibleTasks } from "../lib/ai-office/runner/eligibility.ts";
+import { chooseNextRemoteProject } from "../lib/ai-office/remote/recovery-eligibility.ts";
+import { readProjectsIndex } from "../lib/ai-office/remote/remote-dashboard-store.ts";
 import {
   hydrateEphemeralDb,
   flushProjectBundle,
@@ -223,21 +224,24 @@ async function main(): Promise<void> {
       return;
     }
 
-    if (outcome.kind === "office-closed" || outcome.kind === "idle" || outcome.kind === "no-eligible-work" || outcome.kind === "live-mode-refused" || outcome.kind === "error") {
+    if (outcome.kind === "office-closed" || outcome.kind === "live-mode-refused" || outcome.kind === "error") {
       log(`no follow-up dispatch — cycle outcome "${outcome.kind}" needs no further work right now.`);
       return;
     }
 
-    // "executed" or "recovered": more work may now be eligible.
-    const stillEligible = findEligibleTasks(db);
-    if (stillEligible.length === 0) {
-      log("no further eligible tasks — chain ends here.");
+    // Fresh authoritative bundles, not cached index statuses or this worker's
+    // earlier snapshot, decide which pending project gets the next cycle.
+    const { state: continuationOffice } = await readOfficeState(remoteConfig);
+    const index: Array<{ id: string }> = await readProjectsIndex(remoteConfig);
+    if (!index.some(entry => entry.id === projectId)) index.push({ id: projectId });
+    const nextProjectId = await chooseNextRemoteProject(continuationOffice, index, async id => (await readProjectBundle(remoteConfig, id)).bundle);
+    if (!nextProjectId) {
+      log("no further eligible durable work - chain ends here.");
       return;
     }
-
-    log(`${stillEligible.length} task(s) still eligible — dispatching a follow-up run.`);
+    log(`dispatching the next eligible project: ${nextProjectId}`);
     const gh = new GitHubClient(remoteConfig);
-    await gh.dispatchWorkflow(workflowFile, { projectId, taskId: "", runId: randomUUID(), action: "continue" });
+    await gh.dispatchWorkflow(workflowFile, { projectId: nextProjectId, taskId: "", runId: randomUUID(), action: "continue" });
     log("follow-up run dispatched.");
   } catch (error) {
     // Real incident (2026-11-29): a rate limit mid-cycle (after the
