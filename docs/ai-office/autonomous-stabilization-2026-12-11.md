@@ -144,3 +144,14 @@ TypeScript, ESLint (zero errors, one preserved untracked-script warning), build,
 production dependency audit and configured-secret scanning passed. A fresh
 browser run and Docker-enabled validation are in progress; this section is not
 a release approval.
+
+
+Exact-candidate Docker validation 49349509185 found a genuine cleanup gate
+failure (138 pass, one fail, zero skips): cancellation returned while Docker
+inspect still found the container. The previous candidate passed 139/139, so
+this is an intermittent lifecycle defect rather than grounds to waive the
+assertion. Teardown had ignored docker rm failures and never confirmed absence.
+Cancellation and command completion now require daemon-confirmed absence with a
+bounded wait; unknown daemon errors fail closed. Deterministic tests exercise
+removal-in-progress and daemon-unavailable responses. Worker pin advancement is
+held until the corrected candidate passes actual Docker validation.

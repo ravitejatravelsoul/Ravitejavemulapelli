@@ -99,6 +99,21 @@ function removeSandboxContainer(name: string): void {
   }
 }
 
+/** Docker --rm can still be removing a container when docker stop/rm returns.
+ * Cancellation is complete only after the daemon confirms absence. Unknown
+ * daemon errors fail closed rather than being mistaken for successful cleanup. */
+export async function confirmSandboxContainerRemoved(name: string, run: (args: string[]) => { status: number | null; stderr?: string | Buffer | null } = args => spawnSync("docker", args, { encoding: "utf8", timeout: 1000, windowsHide: true }), pause: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 100)), now: () => number = Date.now): Promise<void> {
+  const deadline = now() + 10_000;
+  for (let attempt = 0; attempt < 40 && now() < deadline; attempt++) {
+    run(["rm", "-f", name]);
+    const inspected = run(["inspect", name]);
+    if (inspected.status === 1 && /No such (?:object|container)/i.test(String(inspected.stderr))) return;
+    if (inspected.status !== 0) throw new Error("Sandbox cleanup could not confirm container absence");
+    await pause();
+  }
+  throw new Error("Sandbox cleanup timed out while container still exists");
+}
+
 /**
  * The real OS-level boundary: a fresh, disposable container with ONLY
  * this one project's workspace directory bind-mounted (as `/workspace`,
@@ -271,7 +286,7 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
     sandboxContainerName = `ai-office-${randomUUID()}`;
   }
 
-  return new Promise<RunCommandResult>((resolve) => {
+  return new Promise<RunCommandResult>((resolve, reject) => {
     const spawnExecutable = sandboxContainerName ? "docker" : input.executable;
     const spawnArgs = sandboxContainerName
       ? buildDockerRunArgs({ containerName: sandboxContainerName, workspaceDir: cwd, executable: input.executable, args: input.args,
@@ -300,14 +315,17 @@ export async function runCommand(input: RunCommandInput): Promise<RunCommandResu
     child.stdout?.on("data", (chunk: Buffer) => appendCapped(stdout, chunk));
     child.stderr?.on("data", (chunk: Buffer) => appendCapped(stderr, chunk));
 
-    function finish(exitCode: number | null, signal: NodeJS.Signals | null) {
+    async function finish(exitCode: number | null, signal: NodeJS.Signals | null) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       // Belt-and-suspenders: `--rm` already removes a normally-exited
       // container, but this guarantees no orphan survives a crash or
       // an error-path exit either — a no-op, idempotent call otherwise.
-      if (sandboxContainerName) removeSandboxContainer(sandboxContainerName);
+      if (sandboxContainerName) {
+        try { await confirmSandboxContainerRemoved(sandboxContainerName); }
+        catch (error) { reject(error); return; }
+      }
       resolve({
         exitCode,
         signal,
@@ -468,25 +486,15 @@ export function startManagedProcess(input: StartManagedProcessInput): ManagedPro
     exitInfo: () => exitInfo,
     stop: async () => {
       await closeProxies();
+      // Always confirm sandbox removal, including an already-exited docker
+      // client: daemon-side --rm may still be in progress at that point.
+      if (sandboxContainerName) {
+        if (!exited) spawnSync("docker", ["stop", "--time", "5", sandboxContainerName], { stdio: "ignore", timeout: 15_000, windowsHide: true });
+        await confirmSandboxContainerRemoved(sandboxContainerName);
+        return;
+      }
       return new Promise<void>((resolve) => {
-        if (exited) {
-          resolve();
-          return;
-        }
-        // Sandboxed: `docker stop` is the real, reliable way to tear
-        // down a container regardless of what the `docker run` client
-        // process on the host does when signaled — it is dockerd, not
-        // this client, that actually owns the container's process tree.
-        // `--time 5` gives the container's own PID 1 (npm, in practice)
-        // the same SIGTERM-then-grace-period dockerd already implements
-        // internally before it SIGKILLs; `removeSandboxContainer` after
-        // is the same belt-and-suspenders guarantee used everywhere else.
-        if (sandboxContainerName) {
-          spawnSync("docker", ["stop", "--time", "5", sandboxContainerName], { stdio: "ignore", timeout: 15_000, windowsHide: true });
-          removeSandboxContainer(sandboxContainerName);
-          resolve();
-          return;
-        }
+        if (exited) { resolve(); return; }
         // Real incident: a plain `child.kill("SIGTERM")` here only ever
         // signaled the immediate process (e.g. npm) — on Windows that
         // terminates it practically instantly with no chance to forward
