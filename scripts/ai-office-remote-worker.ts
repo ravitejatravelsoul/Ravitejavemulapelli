@@ -20,7 +20,7 @@ import {
 import { downloadWorkspace, uploadWorkspace } from "../lib/ai-office/remote/remote-workspace-sync.ts";
 import { reconcileStaleWorkspaceFileRecords } from "../lib/ai-office/remote/workspace-upload-policy.ts";
 import { GitHubClient, GitHubRateLimitError, checkRateLimit, getGlobalGitHubRequestCount } from "../lib/ai-office/remote/github-client.ts";
-import { acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, ModelCatalogLeasedError } from "../lib/ai-office/remote/model-catalog.ts";
+import { acquireModelCatalog, acquireModelCatalogWithWait, commitModelCatalog, releaseModelCatalogLease, ModelCatalogLeasedError } from "../lib/ai-office/remote/model-catalog.ts";
 import { restoreProviderTokenWindows } from "../lib/ai-office/agents/agent-runner.ts";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -135,7 +135,7 @@ async function main(): Promise<void> {
   let held: Awaited<ReturnType<typeof acquireModelCatalog>> | null = null;
   if (free) {
     try {
-      held = await acquireModelCatalog(remoteConfig);
+      held = await acquireModelCatalogWithWait(remoteConfig);
     } catch (error) {
       if (error instanceof ModelCatalogLeasedError) {
         log(`model catalog is currently busy (${error.message}) — deferring this cycle; a later cycle will retry.`);

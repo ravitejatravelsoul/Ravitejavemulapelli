@@ -191,6 +191,18 @@ export async function acquireModelCatalog(config:RemoteRuntimeConfig){
   }
   throw new Error("Model catalog acquisition exhausted its bounded conflict retries");
 }
+/** Give an overlapping project one bounded chance to finish its live cycle.
+ * Never steal its lease, retry stale outcome writes, or self-dispatch idle jobs. */
+export async function acquireModelCatalogWithWait(config: RemoteRuntimeConfig, pause: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await acquireModelCatalog(config); }
+    catch (error) {
+      if (!(error instanceof ModelCatalogLeasedError) || attempt >= 3) throw error;
+      await pause(15_000);
+    }
+  }
+}
+
 export async function commitModelCatalog(config:RemoteRuntimeConfig, held:Awaited<ReturnType<typeof acquireModelCatalog>>, db:DatabaseSync){
   const updated=exportModelCatalog(db,held.catalog.revision+1);
   // Single CAS commits outcomes and releases the lease. Never retry stale outcomes.

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hydrateEphemeralDb, DEFAULT_OFFICE_REMOTE_STATE } from "./remote-state-store.ts";
-import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility, ModelCatalogLeasedError } from "./model-catalog.ts";
+import { exportModelCatalog, hydrateModelCatalog, acquireModelCatalog, acquireModelCatalogWithWait, commitModelCatalog, releaseModelCatalogLease, catalogSchema, findMissingFreeTierEligibility, ModelCatalogLeasedError } from "./model-catalog.ts";
 import { upsertModelRegistryEntry, recordModelOutcome } from "../domain/model-registry.ts";
 import { selectFreeModel } from "../agents/free-model-router.ts";
 import { GitHubContentConflictError } from "./github-client.ts";
@@ -239,4 +239,32 @@ test("a model hydrated without the right env vars once is NOT permanently stuck 
     hydrateModelCatalog(db,recovered);
     assert.ok(selectFreeModel(db,{capability:"CODING"}),"a real, eligible candidate again once the correct env is restored — no owner action needed to undo someone else's env mistake");
   }finally{db.close();remote.close();process.env=saved;}
+});
+
+
+test("overlapping project waits for a real lease release, with unchanged health and a bounded busy exit", async () => {
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null), original=globalThis.fetch;
+  const base=exportModelCatalog(db), config={token:"test",owner:"test",repo:"test",branch:"test"};
+  let waits=0,reads=0,writes=0,release=true;
+  globalThis.fetch=async (_url,init)=>{
+    if(!init?.method||init.method==="GET"){
+      reads++;
+      const catalog={...base,lease: release && waits>0 ? null : {id:"other-live-worker",expiresAt:Date.now()+60_000}};
+      return Response.json({content:Buffer.from(JSON.stringify(catalog)).toString("base64"),encoding:"base64",sha:"current-sha"});
+    }
+    writes++;return Response.json({content:{sha:"new-held-sha"}});
+  };
+  const pause=async(ms:number)=>{assert.equal(ms,15_000);waits++;};
+  try {
+    const held=await acquireModelCatalogWithWait(config,pause);
+    assert.equal(waits,1);assert.equal(reads,2);assert.equal(writes,1);
+    assert.notEqual(held.catalog.lease?.id,"other-live-worker");
+    assert.deepEqual(held.catalog.models,base.models);
+    release=false;waits=0;reads=0;writes=0;
+    await assert.rejects(acquireModelCatalogWithWait(config,pause),ModelCatalogLeasedError);
+    assert.equal(waits,3);assert.equal(reads,4);assert.equal(writes,0,"never overwrite a live holder");
+    globalThis.fetch=async()=>new Response("unauthorized",{status:401});waits=0;
+    await assert.rejects(acquireModelCatalogWithWait(config,pause));
+    assert.equal(waits,0,"configuration failures do not enter contention retries");
+  } finally { globalThis.fetch=original;db.close(); }
 });

@@ -128,3 +128,19 @@ owner clarification of required external integrations. E remains unidentified.
 G requires its real corrective PO and subsequent real QA; no generated app or
 backend completion state was patched by this engineering pass. No overall
 production readiness is claimed by these fixes.
+
+
+The December 14 scheduled sweep did dispatch B (worker 49225350452), but that
+worker returned immediately behind another project's live catalog lease. The
+worker now retries live contention three times at 15-second intervals (45-second
+maximum wait), re-reading the actual catalog each time. It never steals a live
+lease, never retries stale outcome writes, and propagates non-contention errors
+immediately. Persistently busy capacity still defers to scheduled recovery.
+Deterministic real-client tests cover release during the wait, unchanged model
+state, persistent live ownership, and immediate authentication failure.
+
+Admission/cooldown suite: 1,260 passed, zero failed, 27 local Docker skips.
+TypeScript, ESLint (zero errors, one preserved untracked-script warning), build,
+production dependency audit and configured-secret scanning passed. A fresh
+browser run and Docker-enabled validation are in progress; this section is not
+a release approval.
