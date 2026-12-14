@@ -235,13 +235,19 @@ describe("2 + 3. 120B 429 with Retry-After on a reasoning task, then recovery af
     });
   });
 
-  test("a cooldown longer than the bound is NOT waited out: the task fails honestly through the normal bounded path with zero requests", async () => {
+  test("a long known cooldown preserves pending work and resumes only after expiry", async () => {
     await workflow({}, async (h) => {
       h.t.db.prepare("UPDATE model_registry SET health='UNAVAILABLE', rateLimitedUntil=?, recentFailureCount=1 WHERE id=?").run(Date.now() + 10 * 60_000, `groq:${M120}`);
       await h.drive(12);
       const po = h.tasks().find((x) => x.roleId === "product-owner")!;
-      assert.equal(po.status, "BLOCKED");
+      assert.equal(po.status, "PENDING");
+      assert.equal(po.attemptCount, 0, "capacity waiting is not an execution attempt");
+      assert.equal(getModelRegistryEntry(h.t.db, "groq", M120)!.recentFailureCount, 1);
+      assert.equal(rows(h.t, "SELECT id FROM task_attempts").length, 0);
       assert.equal(h.ctx.seen.length, 0);
+      h.t.db.prepare("UPDATE model_registry SET rateLimitedUntil=? WHERE id=?").run(Date.now()-1, `groq:${M120}`);
+      await h.drive();
+      assert.deepEqual(Object.values(statusOf(h.tasks())), Array(8).fill("DONE"));
       assertGlobalGuards(h);
     });
   });

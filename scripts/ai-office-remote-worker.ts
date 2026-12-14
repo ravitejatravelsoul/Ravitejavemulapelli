@@ -1,4 +1,5 @@
 import "server-only";
+import { awaitsScheduledRecovery } from "../lib/ai-office/runner/dispatch-policy.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,6 +214,11 @@ async function main(): Promise<void> {
 
     if (JSON.stringify(newOffice) !== JSON.stringify(office)) {
       await writeOfficeState(remoteConfig, newOffice, officeSha);
+    }
+
+    if (awaitsScheduledRecovery(outcome.detail)) {
+      log("Known provider cooldown exceeds the active dispatch window — durable pending work awaits scheduled recovery; no task attempt consumed.");
+      return;
     }
 
     if (noDispatch) {

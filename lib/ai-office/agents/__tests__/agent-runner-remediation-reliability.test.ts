@@ -17,13 +17,14 @@ import { getFreeTierConservativeInputCeiling } from "../../context/capability-bu
 import {
   upsertModelRegistryEntry as rawUpsert,
   recordModelHealthCheck,
+  recordModelOutcome,
   getModelRegistryEntry,
   setModelBenchmarkScore,
   listRoutingDecisions,
 } from "../../domain/model-registry.ts";
 import { writeFile, createWorkspace } from "../../workspace/workspace-service.ts";
 import { runQABrowserVerification } from "../../workspace/qa-browser-verification.ts";
-import { executeTask, resetProviderTokenBudgetsForTests } from "../agent-runner.ts";
+import { executeTask, resetProviderTokenBudgetsForTests, exportProviderTokenWindows, restoreProviderTokenWindows } from "../agent-runner.ts";
 
 /**
  * Remediation reliability — everything here goes through the real
@@ -100,6 +101,27 @@ const offlineOptions = {
 };
 
 beforeEach(() => resetProviderTokenBudgetsForTests());
+
+test("a prompt below the nominal limit cannot be resent after admission feedback proves its reservation oversized", async () => {
+  await withProject([["index.html", HTML], ["style.css", BROKEN_CSS], ["app.js", JS]], async ({ t, taskId }) => {
+    upsertModel(t.db, "groq", "reserved-budget", ["CODING"]);
+    let calls = 0;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      calls++;
+      const body = JSON.parse(String(init.body));
+      const promptEstimate = Math.ceil(body.messages[0].content.length / 4);
+      assert.ok(promptEstimate < 8000);
+      return jsonResponse(413, { error: { code: "rate_limit_exceeded", message: `Request too large. Limit 8000, Requested ${promptEstimate + body.max_tokens}` } });
+    }) as typeof fetch;
+    await executeTask(t.db, taskId, { ...offlineOptions, freeProviderFetchImpl: fetchImpl });
+    const durableWindows = JSON.parse(JSON.stringify(exportProviderTokenWindows()));
+    assert.ok(durableWindows[0].admissions.length);
+    resetProviderTokenBudgetsForTests(); restoreProviderTokenWindows(durableWindows);
+    await executeTask(t.db, taskId, { ...offlineOptions, freeProviderFetchImpl: fetchImpl });
+    assert.equal(calls, 1, "a fresh worker must refuse the known-inadmissible request before network dispatch");
+    assert.equal(getModelRegistryEntry(t.db, "groq", "reserved-budget")!.recentFailureCount, 0, "size is not model-health evidence");
+  });
+});
 
 describe("QA failure → developer remediation → QA retest (real workspace, real browser, mocked provider only)", () => {
   test("the exact QA observation, files and acceptance criteria reach a bounded request; a valid fix passes integrity and QA retest", async () => {
@@ -371,5 +393,21 @@ describe("429, pacing and malformed JSON keep the existing protections", () => {
       assert.equal(sleeps.length, 1);
       assert.ok(sleeps[0]! > 0 && sleeps[0]! <= 5_300, `waits for the reset window, got ${sleeps[0]}`);
     });
+  });
+});
+
+
+test("a known long cooldown defers without a provider call or consuming an attempt", async () => {
+  await withProject([], async ({ t, taskId }) => {
+    upsertModel(t.db, "groq", "cooldown-model", ["CODING", "GENERAL"]);
+    recordModelOutcome(t.db, "groq", "cooldown-model", { succeeded: false, rateLimitedForMs: 30 * 60_000 });
+    const prior = t.db.prepare("SELECT attemptCount FROM tasks WHERE id=?").get(taskId)!.attemptCount;
+    let calls = 0;
+    const result = await executeTask(t.db, taskId, { ...offlineOptions, freeProviderFetchImpl: (async () => { calls++; throw new Error("must not call"); }) as typeof fetch });
+    assert.equal(result.outcome, "deferred");
+    assert.ok(result.deferredUntil! > Date.now() + 25 * 60_000);
+    assert.equal(result.task.status, "PENDING");
+    assert.equal(result.task.attemptCount, prior);
+    assert.equal(calls, 0);
   });
 });

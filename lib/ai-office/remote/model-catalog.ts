@@ -27,7 +27,7 @@ export const catalogSchema = z.object({
   providers:z.array(z.object({provider:z.enum(["groq","gemini","openrouter"]),enabled:bit,updatedAt:num})).max(3),
   eligibility:z.array(z.object({provider:z.string(),modelId:z.string(),kind:z.enum(["PROVIDER_FREE_ROUTE","OWNER_CONFIRMED_FREE_TIER"])})).max(200),
   benchmarks:z.array(benchmark).max(5000), conversations:z.array(qualification).max(1000),
-  tokenWindows:z.array(z.object({key:z.string().max(250),limit:num.optional(),remaining:num.optional(),resetAt:num.optional()})).max(200).default([]),
+  tokenWindows:z.array(z.object({key:z.string().max(250),limit:num.optional(),remaining:num.optional(),resetAt:num.optional(),admissions:z.array(z.object({outputTokens:num.positive(),inputCeiling:num.positive(),tokenLimit:num.positive()})).max(16).optional()})).max(200).default([]),
 });
 export type RemoteModelCatalog = z.infer<typeof catalogSchema>;
 export const CATALOG_PATH = "state/model-catalog.json";

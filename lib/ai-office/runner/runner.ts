@@ -200,7 +200,7 @@ export async function runOneCycle(
       actor: "system",
     });
 
-    return { kind: "executed", detail: { taskId: candidate.id, outcome: result.outcome } };
+    return { kind: "executed", detail: { taskId: candidate.id, outcome: result.outcome, ...(result.deferredUntil !== undefined ? { deferredUntil: result.deferredUntil } : {}) } };
   } catch (error) {
     // Real incident, Scenario B acceptance run (2026-11-29): an uncaught
     // exception here used to surface with only its bare `.message`,

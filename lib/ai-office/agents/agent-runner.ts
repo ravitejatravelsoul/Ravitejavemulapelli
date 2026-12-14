@@ -40,7 +40,8 @@ import {
 import { recordEvent, listEventsForProject } from "../domain/events.ts";
 import { recordAcceptanceCriterion, listRequiredAcceptanceCriteria, listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { checkAcceptanceCriteriaReadiness, workspaceEvidenceRevision } from "../orchestrator/release-readiness.ts";
-import { getFreeTierConservativeInputCeiling, FREE_REASONING_OUTPUT_RESERVE } from "../context/capability-budgets.ts";
+import { getFreeTierConservativeInputCeiling, FREE_REASONING_OUTPUT_RESERVE, getCapabilityContextBudget } from "../context/capability-budgets.ts";
+import { inferInputAdmission, learnedInputCeiling, type LearnedAdmission } from "../context/provider-admission.ts";
 import { attemptTaskDecomposition, estimateRequiredResponseTokens } from "../orchestrator/task-decomposition.ts";
 import { recordAiUsage } from "../domain/budget.ts";
 import { refreshProjectMemory } from "../domain/project-memory.ts";
@@ -92,6 +93,7 @@ export interface ExecuteTaskResult {
   taskAttempt?: TaskAttemptRow;
   agentRun?: AgentRunRow;
   reason?: string;
+  deferredUntil?: number;
 }
 
 /** Per-attempt bound on the adapter call — docs/ai-office/03-system-architecture.md §9.6's "generous default of 5 minutes." SimulatedAdapter never approaches this; it exists so a hung/slow provider (a real one, Phase 7+, or a test double) can never stall the Runner forever. */
@@ -334,19 +336,16 @@ function buildFreeProviderAdapter(candidate: FreeModelCandidate, options: { olla
 /** Bounded on purpose (see MAX_OPERATIONAL_RETRIES's identical rationale) — "preferred free model → rate limited/failure → next qualified free model → next qualified free model → ... → BLOCK/ESCALATE" per the brief, never an unbounded walk through every registered model. */
 const MAX_FREE_MODEL_FALLBACK_CANDIDATES = 3;
 
-/** Longest provider cooldown a task will wait out instead of failing; a longer one fails honestly through the normal path. */
-const MAX_FREE_ROUTING_DEFERRAL_MS = 5 * 60_000;
-
 /** Fraction of a route's per-request token limit a prompt may use — real prompts run ~3% above the chars/4 estimate, so this leaves headroom without starving the request. */
 const FREE_REQUEST_FIT_RATIO = 0.85;
 /** Never wait longer than this for a provider's own token window to reset before sending; a longer wait falls through to the normal 429/cooldown handling. */
 const MAX_TOKEN_WINDOW_WAIT_MS = 65_000;
 
-interface ProviderTokenBudget { limit?: number; remaining?: number; resetAt?: number }
-export function exportProviderTokenWindows():Array<{key:string;limit?:number;remaining?:number;resetAt?:number}> {
+interface ProviderTokenBudget { limit?: number; remaining?: number; resetAt?: number; admissions?: LearnedAdmission[] }
+export function exportProviderTokenWindows():Array<ProviderTokenBudget & {key:string}> {
   return [...providerTokenBudgets].map(([key,value])=>({key,...value}));
 }
-export function restoreProviderTokenWindows(rows:Array<{key:string;limit?:number;remaining?:number;resetAt?:number}>):void {
+export function restoreProviderTokenWindows(rows:Array<ProviderTokenBudget & {key:string}>):void {
   providerTokenBudgets.clear();
   for(const {key,...value} of rows)providerTokenBudgets.set(key,value);
 }
@@ -358,6 +357,7 @@ function noteProviderTokenBudget(key: string, diagnostics: unknown, now: number)
   if (d.tokenLimit === undefined && d.remainingTokens === undefined) return;
   const prev = providerTokenBudgets.get(key) ?? {};
   providerTokenBudgets.set(key, {
+    ...prev,
     limit: d.tokenLimit ?? prev.limit,
     remaining: d.remainingTokens ?? prev.remaining,
     resetAt: d.resetMs !== undefined ? now + d.resetMs : prev.resetAt,
@@ -440,18 +440,22 @@ async function runFreeModelWithFallback(
     // through the existing context-budget shrink order (never by dropping
     // the failing evidence or the files being repaired).
     const known = providerTokenBudgets.get(routeKey);
-    if (known?.limit && currentEstimate > known.limit * FREE_REQUEST_FIT_RATIO && ctx.shrinkInput) {
-      const fitted = await ctx.shrinkInput(Math.floor(known.limit * FREE_REQUEST_FIT_RATIO));
+    const outputCap = buildInput().maxOutputTokens ?? 0;
+    const learnedCeiling = learnedInputCeiling(known?.admissions, outputCap, known?.limit);
+    const fitCeiling = learnedCeiling ?? (known?.limit ? Math.floor(known.limit * FREE_REQUEST_FIT_RATIO) : undefined);
+    if (fitCeiling && currentEstimate > fitCeiling && ctx.shrinkInput) {
+      const fitted = await ctx.shrinkInput(fitCeiling);
       if (fitted) { buildInput = fitted.buildInput; currentEstimate = fitted.estimatedInputTokens; }
     }
     // The route has already told us how large a request it can ever admit; a
     // request that still exceeds that is never re-sent (it cannot succeed and
     // would only spend the provider's quota). Not a model-health event.
-    if (known?.limit && currentEstimate > known.limit) {
+    const hardInputCeiling = learnedCeiling ?? known?.limit;
+    if (hardInputCeiling && currentEstimate > hardInputCeiling) {
       lastResult = {
         status: "FAILED",
         output: { summary: "", artifacts: [], decisions: [], testResults: [], events: [], fileOperations: [], recommendedNextActions: [],
-          failure: { reason: `Operational: ${candidate.provider} request too large for model "${candidate.modelId}" (estimated ${currentEstimate} tokens exceeds the route's known limit of ${known.limit}); not sent.` } },
+          failure: { reason: `Operational: ${candidate.provider} request too large for model "${candidate.modelId}" (estimated ${currentEstimate} input tokens exceeds the route's learned admission ceiling of ${hardInputCeiling} for this output reservation); not sent.` } },
         usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
         raw: { requestTooLargeNotSent: true },
       };
@@ -487,6 +491,15 @@ async function runFreeModelWithFallback(
       const failureReason = result.output.failure?.reason ?? "";
       const rateLimited = result.status === "FAILED" && /rate-limited/i.test(failureReason);
       const requestTooLarge = result.status === "FAILED" && /request too large/i.test(failureReason);
+      const admission = requestTooLarge ? inferInputAdmission(currentEstimate, buildInput().maxOutputTokens ?? 0, responseDiagnostics) : null;
+      if (admission) {
+        const budget = providerTokenBudgets.get(routeKey) ?? {};
+        const previous = budget.admissions?.find(a => a.outputTokens === admission.outputTokens && a.tokenLimit === admission.tokenLimit);
+        if (previous) admission.inputCeiling = Math.min(previous.inputCeiling, admission.inputCeiling);
+        budget.admissions = [...(budget.admissions ?? []).filter(a => a.outputTokens !== admission.outputTokens), admission].slice(-16);
+        providerTokenBudgets.set(routeKey, budget);
+        recordEvent(db, { projectId: ctx.projectId, type: "model.request_admission_learned", actor: "system", payload: { provider: candidate.provider, model: candidate.modelId, ...admission } });
+      }
 
       // A request-size rejection says nothing about the model's health: it
       // is never counted toward the three-failure gate or a cooldown.
@@ -509,7 +522,7 @@ async function runFreeModelWithFallback(
         compactRetried = true;
         const reported = (responseDiagnostics as { tokenLimit?: number } | undefined)?.tokenLimit ?? providerTokenBudgets.get(routeKey)?.limit;
         if (reported) {
-          const fitted = await ctx.shrinkInput(Math.floor(reported * FREE_REQUEST_FIT_RATIO));
+          const fitted = await ctx.shrinkInput(admission?.inputCeiling ?? Math.floor(reported * FREE_REQUEST_FIT_RATIO));
           if (fitted && fitted.estimatedInputTokens < currentEstimate) {
             buildInput = fitted.buildInput;
             currentEstimate = fitted.estimatedInputTokens;
@@ -1404,6 +1417,13 @@ export async function executeTask(
   }
 
   const freeCapabilities = requiredCapabilitiesForTask(role.id, task.title);
+  const configuredFreeInputCeiling = getFreeTierConservativeInputCeiling();
+  const anticipatedOutputCap = getCapabilityContextBudget(capabilityForRole(role.id)).maxOutputTokens + FREE_REASONING_OUTPUT_RESERVE;
+  const eligibleBeforeSizing = isFreeRouting(project) ? selectFreeModel(db, { capability: freeCapabilities[0]!, requiredCapabilities: freeCapabilities, estimatedOutputTokens: anticipatedOutputCap }) : null;
+  const providerAwareInputCeiling = eligibleBeforeSizing?.candidates.length ? Math.min(configuredFreeInputCeiling, Math.max(...eligibleBeforeSizing.candidates.map(candidate => {
+    const known = providerTokenBudgets.get(`${candidate.provider}:${candidate.modelId}`);
+    return learnedInputCeiling(known?.admissions, anticipatedOutputCap, known?.limit) ?? configuredFreeInputCeiling;
+  }))) : configuredFreeInputCeiling;
   // Real incident, Scenario D (see capability-budgets.ts's
   // getFreeTierConservativeInputCeiling docblock): target this
   // request at a real free-tier route's own, much smaller budget up
@@ -1418,13 +1438,13 @@ export async function executeTask(
         context,
         capability: capabilityForRole(role.id),
         routingMode: "FREE_MULTI_MODEL",
-        inputTokenCeiling: getFreeTierConservativeInputCeiling(),
+        inputTokenCeiling: providerAwareInputCeiling,
       })
     : null;
 
   // A provider rate limit is temporary and Retry-After says when it ends. If
   // the ONLY reason no qualified free model can take this task is such a
-  // cooldown (bounded), wait instead of burning one of the task's real retry
+  // cooldown with a known recovery deadline, wait instead of burning one of the task's real retry
   // attempts on "no eligible model" — the same "not yet actionable" rule as
   // the Claude gate above. Qualification, capability (e.g. REASONING), health
   // gates and the free-only policy are unchanged; nothing is rerouted.
@@ -1435,11 +1455,11 @@ export async function executeTask(
     };
     if (!selectFreeModel(db, routingInput)) {
       const availableAt = earliestFreeModelAvailability(db, routingInput);
-      if (availableAt !== null && availableAt - Date.now() <= MAX_FREE_ROUTING_DEFERRAL_MS) {
+      if (availableAt !== null && availableAt > Date.now()) {
         updateTaskStatus(db, task.id, "PENDING");
         recordEvent(db, { projectId: project.id, type: "task.free_routing_deferred", actor: "system",
           payload: { taskId: task.id, roleId: role.id, requiredCapabilities: freeCapabilities, retryAfterMs: Math.max(0, availableAt - Date.now()) } });
-        return { outcome: "deferred", task: getTask(db, task.id)!, reason: `Every qualified free model for ${freeCapabilities.join(" + ")} is cooling down after a provider rate limit; retrying when the earliest cooldown ends.` };
+        return { outcome: "deferred", deferredUntil: availableAt, task: getTask(db, task.id)!, reason: `Every qualified free model for ${freeCapabilities.join(" + ")} is cooling down after a provider failure or rate limit; retrying when the earliest cooldown ends.` };
       }
     }
   }
@@ -1463,7 +1483,7 @@ export async function executeTask(
       task,
       role,
       baseContext: context,
-      ceilingTokens: getFreeTierConservativeInputCeiling(),
+      ceilingTokens: providerAwareInputCeiling,
     });
     // Real decision-time trace (2026-12-02, "model routing root cause"
     // assignment) — the exact telemetry optimizeContextForPaidCall
@@ -1498,7 +1518,7 @@ export async function executeTask(
     const answerCeiling = Math.max(1, freeContext.allowedOutputTokens - FREE_REASONING_OUTPUT_RESERVE);
     const estimatedReply = estimateRequiredResponseTokens(role, context.acceptanceCriteria ?? []);
     if (estimatedReply > answerCeiling) {
-      const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: getFreeTierConservativeInputCeiling(), outputCeilingTokens: answerCeiling });
+      const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: providerAwareInputCeiling, outputCeilingTokens: answerCeiling });
       if (decomposition) {
         recordEvent(db, { projectId: project.id, type: "task.output_budget_decomposed", actor: "system", payload: { taskId: task.id, roleId: role.id, estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedResponseTokens: estimatedReply, answerCeiling, reasoningReserve: FREE_REASONING_OUTPUT_RESERVE, workPackageTaskIds: decomposition.workPackages.map(t => t.id) } });
         return { outcome: "decomposed", task: getTask(db, task.id)!, reason: "Split executable QA evidence into dependency-aware increments before dispatch; the response budget, not just the input size, required decomposition." };

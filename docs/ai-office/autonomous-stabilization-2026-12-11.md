@@ -101,3 +101,30 @@ Fresh full browser acceptance is still being completed.
   clarification is pending while independent recovery work continues.
 
 No new real AI project was created. No release approval is claimed here.
+
+
+## December 14 continuation — admission and capacity waits
+
+The real Inventory QA request was rejected at 9,326 admission tokens against
+8,000 despite a prompt estimate of 3,788. The compact retry now learns a
+conservative input ceiling from numeric HTTP 413 feedback, scoped to the exact
+output reservation. It persists through the shared catalog and fresh-worker
+hydration. Known oversized requests are not resent; immutable requirements are
+not discarded, and inability to fit remains an honest operational failure.
+
+The corrective Inventory PO task then exhausted attempts without making a model
+call because known cooldowns longer than five minutes fell through to failure.
+Known future recovery deadlines now defer before creating an attempt. The remote
+worker durably publishes pending work and ends the active dispatch chain for
+long waits, leaving the existing scheduled recovery responsible for continuation.
+Qualification, health, paid-route refusal and actual execution retry bounds are
+unchanged. Unknown/unrecoverable availability failures retain normal handling.
+
+Earlier complete browser acceptance passed 17/17. Actual Ubuntu 24.04 Docker
+validation passed 139/139 without skips. B genuinely entered QA and normal
+agent remediation updated its frontend/backend; it has not passed all mandatory
+criteria. D remains blocked after real malformed generations. C is paused for
+owner clarification of required external integrations. E remains unidentified.
+G requires its real corrective PO and subsequent real QA; no generated app or
+backend completion state was patched by this engineering pass. No overall
+production readiness is claimed by these fixes.
