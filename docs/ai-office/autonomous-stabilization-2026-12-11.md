@@ -155,3 +155,16 @@ Cancellation and command completion now require daemon-confirmed absence with a
 bounded wait; unknown daemon errors fail closed. Deterministic tests exercise
 removal-in-progress and daemon-unavailable responses. Worker pin advancement is
 held until the corrected candidate passes actual Docker validation.
+
+
+After the verified e10dfa1 worker pin advanced, G's corrective PO genuinely
+succeeded on 120B and deferred adminAuth. Actual QA then blocked on an ambiguous
+edit selector; the independently reproduced stale-row edit defect remains.
+D's frontend agent genuinely succeeded and persisted app changes. B received a
+real 429 and durably persisted its pending retry, but worker 49352159157 then
+failed writing office.json: hydration rewrote timestamps, making every worker
+appear to have changed shared owner controls. This redundant global write is
+removed. Workers read the current owner controls after catalog acquisition and
+persist only their project bundle/model outcomes. Owner open/close/budget
+mutations retain their existing CAS-protected action. No project completion or
+model health is fabricated by this correction.

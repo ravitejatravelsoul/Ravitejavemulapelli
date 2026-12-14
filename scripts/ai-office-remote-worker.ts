@@ -9,9 +9,7 @@ import { findEligibleTasks } from "../lib/ai-office/runner/eligibility.ts";
 import {
   hydrateEphemeralDb,
   flushProjectBundle,
-  flushOfficeState,
   readOfficeState,
-  writeOfficeState,
   readProjectBundle,
   writeProjectBundle,
   remoteClientFromEnv,
@@ -110,10 +108,7 @@ async function main(): Promise<void> {
   }
   log(`GitHub API rate limit healthy (remaining=${quota.remaining}/${quota.limit}) — proceeding.`);
 
-  const [{ state: office, sha: officeSha }, { bundle, sha: bundleSha }] = await Promise.all([
-    readOfficeState(remoteConfig),
-    readProjectBundle(remoteConfig, projectId),
-  ]);
+  const { bundle, sha: bundleSha } = await readProjectBundle(remoteConfig, projectId);
 
   if (!bundle) {
     log(`no bundle exists yet for project ${projectId} — nothing to execute. Exiting.`);
@@ -153,6 +148,9 @@ async function main(): Promise<void> {
     log("downloading workspace files from runtime repo...");
     await downloadWorkspace(remoteConfig, projectId);
 
+    // Owner controls remain authoritative, including changes while this job
+    // waited for the shared model lease. Workers never write those controls.
+    const { state: office } = await readOfficeState(remoteConfig);
     log("hydrating ephemeral database...");
     db = hydrateEphemeralDb(office, bundle,held?.catalog);
     process.env.AI_OFFICE_RUNTIME_CATALOG_REVISION = held ? String(held.catalog.revision) : "";
@@ -190,7 +188,6 @@ async function main(): Promise<void> {
     log(`workspace: ${filesUploaded} file(s) uploaded`);
 
     const newBundle = flushProjectBundle(db, projectId);
-    const newOffice = flushOfficeState(db);
 
     try {
       await writeProjectBundle(remoteConfig, newBundle, currentBundleSha);
@@ -212,9 +209,9 @@ async function main(): Promise<void> {
       throw error;
     }
 
-    if (JSON.stringify(newOffice) !== JSON.stringify(office)) {
-      await writeOfficeState(remoteConfig, newOffice, officeSha);
-    }
+    // Only project state and model outcomes belong to this worker. Writing
+    // hydration timestamps back to owner-controlled office.json caused real
+    // cross-project CAS failures and could overwrite a concurrent Office Close.
 
     if (awaitsScheduledRecovery(outcome.detail)) {
       log("Known provider cooldown exceeds the active dispatch window � durable pending work awaits scheduled recovery; no task attempt consumed.");
