@@ -168,3 +168,23 @@ removed. Workers read the current owner controls after catalog acquisition and
 persist only their project bundle/model outcomes. Owner open/close/budget
 mutations retain their existing CAS-protected action. No project completion or
 model health is fabricated by this correction.
+
+
+## Continued B/D/G closure - QA authoring distinction
+
+The owner explicitly requested continued recovery of the same B, D and G
+projects. B's non-text-control fill and G's selector matching two controls are
+invalid QA actions, not observed application assertions. The trusted verifier
+now refuses these actions before interaction and reports qa-evidence failure
+with actionable control/selector guidance. It never chooses an arbitrary match
+or converts an invalid probe to PASS. Actual assertion failures and HTTP 404
+remain application failures. The QA contract requires unique source-grounded
+selectors, correct fill/select operations, actual implemented API routes, and
+self-contained authentication/test data with captured IDs rather than assumed
+records. Existing bounded retries, qualification and verified-only gates remain.
+
+Targeted real-browser/HTTP tests prove invalid actions fail without side effects,
+valid select still executes, wrong assertions remain frontend failures and HTTP
+404 remains backend failure. Full local tests: 1264 pass, zero fail, 27 local
+Docker skips. Fresh E2E and Docker validation are being completed before pinning
+and supported audited retries of the same blocked QA tasks.

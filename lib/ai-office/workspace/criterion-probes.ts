@@ -4,6 +4,8 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Page, APIRequestContext } from "playwright";
 
+class ProbeAuthoringError extends Error {}
+
 const selector = z.string().min(1).max(300), text = z.string().max(4000);
 const stepSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("navigate"), path: z.string().max(500) }),
@@ -88,6 +90,21 @@ export async function executeCriterionProbes(options: CriterionVerification & {
           await options.restartBackend();
         } else {
           const page = options.page; if (!page) throw Error("This probe requires a planned browser deliverable");
+          if (["fill", "click", "select", "expectText"].includes(step.op) && "selector" in step) {
+            const target = page.locator(step.selector);
+            // Waiting for attachment may use the first match; performing the
+            // action may never choose arbitrarily among multiple matches.
+            await target.first().waitFor({ state: "attached", timeout: 2000 });
+            const count = await target.count();
+            if (count !== 1) throw new ProbeAuthoringError(`QA probe ${step.op} requires exactly one element; matched ${count}. Use a unique selector grounded in the actual application.`);
+            if (step.op === "fill" || step.op === "select") {
+              const control = await target.evaluate(el => ({ tag: el.tagName.toLowerCase(), type: el.getAttribute("type"), editable: (el as HTMLElement).isContentEditable }));
+              if (step.op === "fill" && !(control.editable || control.tag === "textarea" || (control.tag === "input" && !["checkbox", "radio", "button", "submit", "reset", "file", "range", "color", "hidden"].includes(control.type ?? "text")))) {
+                throw new ProbeAuthoringError(`QA probe fill cannot target ${control.tag}. Use select for a select element, click for buttons, and fill only for editable text controls.`);
+              }
+              if (step.op === "select" && control.tag !== "select") throw new ProbeAuthoringError(`QA probe select requires a select element; observed ${control.tag}. Use the actual control's supported action.`);
+            }
+          }
           if (step.op === "navigate") await page.goto(urlFor(step.path), { waitUntil: "domcontentloaded", timeout: 5000 });
           else if (step.op === "reload") await page.reload({ waitUntil: "domcontentloaded", timeout: 5000 });
           else if (step.op === "fill") await page.locator(step.selector).fill(String(expand(step.value)), { timeout: 2000 });
@@ -118,6 +135,7 @@ export async function executeCriterionProbes(options: CriterionVerification & {
       if (!assertions) { layer = "qa-evidence"; throw Error("Probe did not execute any assertion"); }
       results.push({ criterionKey: criterion.criterionKey, status: "PASS", summary: "Mandatory criterion probe executed and all observed assertions passed.", assertions, stepsExecuted, durationMs: Date.now() - started });
     } catch (error) {
+      if (error instanceof ProbeAuthoringError) layer = "qa-evidence";
       const summary = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Criterion probe failed";
       results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary, assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer });
     }
