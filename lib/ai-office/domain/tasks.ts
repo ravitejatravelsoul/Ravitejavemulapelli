@@ -213,6 +213,13 @@ export function updateTaskStatus(db: DatabaseSync, id: string, status: TaskStatu
   return getTask(db, id) as unknown as TaskRow;
 }
 
+/** Persist a new work window only for a completed task. Repeated calls on
+ * pending/failed work cannot renew its failure budget or rewrite history. */
+export function reopenCompletedTaskForChangedWork(db: DatabaseSync, id: string): TaskRow {
+  db.prepare("UPDATE tasks SET status='PENDING',retryBaselineAttemptCount=attemptCount,updatedAt=? WHERE id=? AND status='DONE' AND decomposedIntoTaskIds IS NULL").run(Date.now(),id);
+  return getTask(db,id) as TaskRow;
+}
+
 export function addTaskDependency(db: DatabaseSync, taskId: string, dependsOnTaskId: string): TaskDependencyRow {
   const id = randomUUID();
   const now = Date.now();

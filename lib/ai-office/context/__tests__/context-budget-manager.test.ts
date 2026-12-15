@@ -514,3 +514,19 @@ test("free reasoning reserve is bounded and included in routing telemetry; stand
     }
   } finally { t.close(); }
 });
+
+
+test("transmitted schema input participates in sizing and cannot be silently discarded", async () => {
+  const t=createTestDb();
+  try {
+    const {project}=setupProject(t),task=createTask(t.db,{projectId:project.id,roleId:"product-owner",title:"Define requirements"}),role=getAgentRole(t.db,task.roleId)!;
+    const context=await buildTaskContext(t.db,task,role,{attemptNumber:1});
+    const plain=await optimizeContextForPaidCall({db:t.db,task,role,context,capability:"GENERAL",routingMode:"FREE_MULTI_MODEL",inputTokenCeiling:8000});
+    const wire=await optimizeContextForPaidCall({db:t.db,task,role,context,capability:"GENERAL",routingMode:"FREE_MULTI_MODEL",inputTokenCeiling:8000,requestOverheadTokens:1000});
+    assert.equal(wire.telemetry.estimatedInputTokens-plain.telemetry.estimatedInputTokens,1000);
+    assert.ok(wire.telemetry.sectionsIncluded.includes("provider-wire-schema"));
+    const blocked=await optimizeContextForPaidCall({db:t.db,task,role,context,capability:"GENERAL",routingMode:"FREE_MULTI_MODEL",inputTokenCeiling:8000,requestOverheadTokens:8001});
+    assert.equal(blocked.ok,false);
+    assert.ok(blocked.telemetry.estimatedInputTokens>=8001);
+  } finally {t.close();}
+});

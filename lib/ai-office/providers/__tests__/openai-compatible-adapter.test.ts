@@ -188,3 +188,21 @@ test("OpenRouter uses its reasoning object and retains zero-price route constrai
   assert.ok(new OpenAICompatibleRateLimitError("429", future).retryAfterMs >= 118000);
   for (const value of [null, "", "invalid", "-5"]) assert.equal(new OpenAICompatibleRateLimitError("429", value).retryAfterMs, 60000);
  });
+
+
+test("the wire schema and input-overhead estimate use the same configured format, with verdict compatibility", async () => {
+  const {compatibleResponseFormat,compatibleSchemaInputTokens}=await import("../openai-compatible/request-format.ts");
+  const prior=process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS;
+  process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS="m1";
+  try {
+    const format=compatibleResponseFormat("groq","m1");
+    assert.equal(format.type,"json_schema");
+    assert.ok(compatibleSchemaInputTokens("groq","m1")>=Math.ceil(JSON.stringify(format).length/4));
+    assert.equal(compatibleSchemaInputTokens("groq","m1","verdict"),0);
+    assert.equal(compatibleSchemaInputTokens("groq","other"),0);
+    let sent:Record<string,unknown>={};
+    const adapter=new OpenAICompatibleAdapter({providerName:"groq",baseUrl:"https://api.groq.com/openai/v1",apiKey:"synthetic",model:"m1",fetchImpl:(async(_url,init)=>{sent=JSON.parse(String(init?.body));return jsonResponse({choices:[{finish_reason:"stop",message:{content:JSON.stringify(VALID_STRUCTURED_OUTPUT)}}]});}) as typeof fetch});
+    assert.equal((await adapter.runAgentTask({role:"product-owner",task:context(),instructions:"Synthetic",maxOutputTokens:5120})).status,"SUCCEEDED");
+    assert.deepEqual(sent.response_format,format);
+  } finally {if(prior===undefined)delete process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS;else process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS=prior;}
+});

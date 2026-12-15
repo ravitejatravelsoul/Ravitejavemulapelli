@@ -1,3 +1,4 @@
+import { compatibleSchemaInputTokens } from "../providers/openai-compatible/request-format.ts";
 import { getFreeEligibility } from "../providers/free/free-provider-config.ts";
 import { isFreeRouting } from "../domain/projects.ts";
 import "server-only";
@@ -11,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   getTask,
   updateTaskStatus,
+  reopenCompletedTaskForChangedWork,
   createTaskAttempt,
   updateTaskAttemptStatus,
   createAgentRunForAttempt,
@@ -1420,6 +1422,7 @@ export async function executeTask(
   const configuredFreeInputCeiling = getFreeTierConservativeInputCeiling();
   const anticipatedOutputCap = getCapabilityContextBudget(capabilityForRole(role.id)).maxOutputTokens + FREE_REASONING_OUTPUT_RESERVE;
   const eligibleBeforeSizing = isFreeRouting(project) ? selectFreeModel(db, { capability: freeCapabilities[0]!, requiredCapabilities: freeCapabilities, estimatedOutputTokens: anticipatedOutputCap }) : null;
+  const freeSchemaInputTokens = eligibleBeforeSizing?.candidates.length ? Math.max(...eligibleBeforeSizing.candidates.map(candidate=>compatibleSchemaInputTokens(candidate.provider,candidate.modelId))) : 0;
   const providerAwareInputCeiling = eligibleBeforeSizing?.candidates.length ? Math.min(configuredFreeInputCeiling, Math.max(...eligibleBeforeSizing.candidates.map(candidate => {
     const known = providerTokenBudgets.get(`${candidate.provider}:${candidate.modelId}`);
     return learnedInputCeiling(known?.admissions, anticipatedOutputCap, known?.limit) ?? configuredFreeInputCeiling;
@@ -1439,6 +1442,7 @@ export async function executeTask(
         capability: capabilityForRole(role.id),
         routingMode: "FREE_MULTI_MODEL",
         inputTokenCeiling: providerAwareInputCeiling,
+        requestOverheadTokens: freeSchemaInputTokens,
       })
     : null;
 
@@ -1483,7 +1487,7 @@ export async function executeTask(
       task,
       role,
       baseContext: context,
-      ceilingTokens: providerAwareInputCeiling,
+      ceilingTokens: Math.max(1,providerAwareInputCeiling-freeSchemaInputTokens),
     });
     // Real decision-time trace (2026-12-02, "model routing root cause"
     // assignment) — the exact telemetry optimizeContextForPaidCall
@@ -1518,7 +1522,7 @@ export async function executeTask(
     const answerCeiling = Math.max(1, freeContext.allowedOutputTokens - FREE_REASONING_OUTPUT_RESERVE);
     const estimatedReply = estimateRequiredResponseTokens(role, context.acceptanceCriteria ?? []);
     if (estimatedReply > answerCeiling) {
-      const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: providerAwareInputCeiling, outputCeilingTokens: answerCeiling });
+      const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: Math.max(1,providerAwareInputCeiling-freeSchemaInputTokens), outputCeilingTokens: answerCeiling });
       if (decomposition) {
         recordEvent(db, { projectId: project.id, type: "task.output_budget_decomposed", actor: "system", payload: { taskId: task.id, roleId: role.id, estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedResponseTokens: estimatedReply, answerCeiling, reasoningReserve: FREE_REASONING_OUTPUT_RESERVE, workPackageTaskIds: decomposition.workPackages.map(t => t.id) } });
         return { outcome: "decomposed", task: getTask(db, task.id)!, reason: "Split executable QA evidence into dependency-aware increments before dispatch; the response budget, not just the input size, required decomposition." };
@@ -1815,7 +1819,7 @@ export async function executeTask(
         estimatedInputTokens: freeContext?.ok ? freeContext.telemetry.estimatedInputTokens : undefined,
         shrinkInput: freeContext?.ok
           ? async (ceilingTokens) => {
-              const shrunk = await optimizeContextForPaidCall({ db, role, task, context, capability: capabilityForRole(role.id), routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: ceilingTokens });
+              const shrunk = await optimizeContextForPaidCall({ db, role, task, context, capability: capabilityForRole(role.id), routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: ceilingTokens, requestOverheadTokens: freeSchemaInputTokens });
               if (!shrunk.ok) return null;
               return {
                 estimatedInputTokens: shrunk.telemetry.estimatedInputTokens,
@@ -2649,8 +2653,8 @@ function finishFailure(
     // maxRetries)" / "FAILED --> ESCALATED: retries exhausted".
     // attempt.attemptNumber is already the post-increment count for
     // this attempt. Measured relative to `retryBaselineAttemptCount`
-    // (set by `retryEscalatedTask` at the moment an owner retries a
-    // previously-escalated task) rather than 0, so a retry grants a
+    // (set when the owner retries, or successful work is reopened for
+    // a changed revision) rather than 0, so a retry grants a
     // genuinely fresh ceiling window without ever resetting
     // `attemptCount` itself — see task-transitions.ts's docblock for the
     // real collision this fixed.
@@ -2659,8 +2663,18 @@ function finishFailure(
     if (!ceilingExceeded) {
       finishedRun = updateAgentRunStatus(db, agentRun.id, "FAILED", Date.now());
       updatedTask = updateTaskStatus(db, task.id, "PENDING");
+      const reopenChangedWork = (target: TaskRow) => {
+        const sourceRetryBaseline = task.retryBaselineAttemptCount ?? 0;
+        const alreadyStarted = db.prepare("SELECT id FROM messages_events WHERE projectId=? AND type='task.remediation_window_started' AND json_extract(payload,'$.taskId')=? AND json_extract(payload,'$.causedByTaskId')=? AND json_extract(payload,'$.sourceRetryBaseline')=? LIMIT 1").get(project.id,target.id,task.id,sourceRetryBaseline);
+        // At most one fresh budget per causal review window. A repeated QA
+        // defect cannot launder failed attempts by reopening successful code.
+        if (target.status === "DONE" && !alreadyStarted) {
+          reopenCompletedTaskForChangedWork(db,target.id);
+          recordEvent(db,{projectId:project.id,type:"task.remediation_window_started",actor:role.id,payload:{taskId:target.id,causedByTaskId:task.id,sourceRetryBaseline,baseline:target.attemptCount}});
+        } else updateTaskStatus(db,target.id,"PENDING");
+      };
       for (const target of remediationTargets) {
-        if (target.id !== task.id) updateTaskStatus(db, target.id, "PENDING");
+        if (target.id !== task.id) reopenChangedWork(target);
       }
 
       // Any already-DONE review task that transitively depends on a
@@ -2677,7 +2691,7 @@ function finishFailure(
           remediationTargets.map((t) => t.id),
         ).filter((t) => t.id !== task.id);
         for (const stale of staleReviews) {
-          updateTaskStatus(db, stale.id, "PENDING");
+          reopenChangedWork(stale);
           recordEvent(db, {
             projectId: project.id,
             type: "task.invalidated_by_upstream_change",

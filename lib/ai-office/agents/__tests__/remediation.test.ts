@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb } from "../../db/test-helpers.ts";
 import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea, getProject } from "../../domain/projects.ts";
-import { createTask, createTaskWithDependencies, getTask, listTaskAttempts } from "../../domain/tasks.ts";
+import { createTask, createTaskWithDependencies, getTask, listTaskAttempts, createTaskAttempt, updateTaskAttemptStatus, reopenCompletedTaskForChangedWork } from "../../domain/tasks.ts";
 import { listUnresolvedFailures } from "../../domain/project-outputs.ts";
 import { listEventsForProject } from "../../domain/events.ts";
 import { executeTask } from "../agent-runner.ts";
@@ -314,4 +314,35 @@ describe("project readiness still requires every review task to be DONE", () => 
 
     ctx.t.close();
   });
+});
+
+
+test("successful old work gets one bounded remediation window without resetting lifetime attempts", async () => {
+  const ctx=setupProjectWithChain(createTestDb());
+  try {
+    await runToSecurityAndCodeReview(ctx);
+    for(let i=0;i<7;i++){const attempt=createTaskAttempt(ctx.t.db,ctx.devTask.id);updateTaskAttemptStatus(ctx.t.db,attempt.id,"SUCCEEDED");}
+    const prior=listTaskAttempts(ctx.t.db,ctx.devTask.id);
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.attemptCount,8);
+    await executeTask(ctx.t.db,ctx.securityTask.id,{scenario:"failure"});
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.retryBaselineAttemptCount,8);
+    assert.equal(getTask(ctx.t.db,ctx.qaTask.id)!.retryBaselineAttemptCount,1,"only completed stale review starts fresh");
+    assert.equal(getTask(ctx.t.db,ctx.securityTask.id)!.retryBaselineAttemptCount,null,"the failing review retains its own ceiling");
+    await executeTask(ctx.t.db,ctx.devTask.id,{scenario:"failure"});
+    reopenCompletedTaskForChangedWork(ctx.t.db,ctx.devTask.id);
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.retryBaselineAttemptCount,8,"pending failures cannot renew the window");
+    await executeTask(ctx.t.db,ctx.devTask.id,{scenario:"success"});
+    await executeTask(ctx.t.db,ctx.qaTask.id,{scenario:"success"});
+    await executeTask(ctx.t.db,ctx.securityTask.id,{scenario:"failure"});
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.retryBaselineAttemptCount,8,"the same failing review cannot renew the developer window again");
+    const limit=Number(ctx.t.db.prepare("SELECT maxRetries FROM agent_roles WHERE id=?").get(ctx.devTask.roleId)!.maxRetries);
+    const remaining=limit+1-(getTask(ctx.t.db,ctx.devTask.id)!.attemptCount-8);
+    for(let i=0;i<remaining;i++){
+      const result=await executeTask(ctx.t.db,ctx.devTask.id,{scenario:"failure"});
+      assert.equal(result.outcome,i===remaining-1?"escalated":"retried");
+    }
+    assert.deepEqual(listTaskAttempts(ctx.t.db,ctx.devTask.id).filter(a=>a.attemptNumber<=8),prior);
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.attemptCount,8+limit+1);
+    assert.equal(getTask(ctx.t.db,ctx.devTask.id)!.status,"BLOCKED");
+  } finally {ctx.t.close();}
 });

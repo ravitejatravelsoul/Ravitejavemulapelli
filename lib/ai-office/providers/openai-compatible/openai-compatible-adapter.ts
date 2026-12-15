@@ -1,9 +1,9 @@
+import { compatibleResponseFormat } from "./request-format.ts";
 import { isFreeModelAllowed } from "../free/free-provider-config.ts";
 import "server-only";
-import { z } from "zod";
 // Relative + extension-explicit — see lib/ai-office/db/client.ts's comment.
 import type { AIProviderAdapter, AgentTaskInput, AgentTaskResult, CostEstimate } from "../types.ts";
-import { buildPrompt, malformedResult, parseStructuredOutput, structuredOutputSchema } from "../shared/structured-output-contract.ts";
+import { buildPrompt, malformedResult, parseStructuredOutput } from "../shared/structured-output-contract.ts";
 
 /**
  * Free multi-model orchestration phase — a single generic adapter for
@@ -198,11 +198,7 @@ export class OpenAICompatibleAdapter implements AIProviderAdapter {
           // this model's allowlist entry — see AgentTaskInput's
           // `responseMode` docblock for the real HTTP 400
           // `json_validate_failed` failure this avoids.
-          response_format: input.responseMode === "verdict"
-            ? { type: "json_object" }
-            : (process.env[`AI_OFFICE_${this.name.toUpperCase()}_JSON_SCHEMA_MODELS`] ?? "").split(",").includes(this.model)
-            ? { type: "json_schema", json_schema: { name: "agent_output", strict: false, schema: z.toJSONSchema(structuredOutputSchema) } }
-            : { type: "json_object" },
+          response_format: compatibleResponseFormat(this.name,this.model,input.responseMode),
           ...(input.maxOutputTokens ? { max_tokens: input.maxOutputTokens } : {}),
         }),
         signal: controller.signal,

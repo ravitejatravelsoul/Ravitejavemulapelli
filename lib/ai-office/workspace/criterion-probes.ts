@@ -24,6 +24,10 @@ export interface CriterionProbeClaim { status: string; details?: Record<string, 
 export interface CriterionProbeResult {
   criterionKey: string; status: "PASS" | "FAIL"; summary: string; assertions: number; stepsExecuted: number; durationMs: number;
   failureLayer?: "frontend" | "backend" | "qa-evidence";
+  failedStep?: { index: number; op: string; selector?: string; path?: string; method?: string };
+  observedControls?: Array<{ tag: string; id: string; type: string }>;
+  observedPagePath?: string;
+
 }
 export interface CriterionVerification {
   criteria: Array<{ criterionKey: string }>; claims: CriterionProbeClaim[];
@@ -71,8 +75,10 @@ export async function executeCriterionProbes(options: CriterionVerification & {
       if (!path.startsWith("/") || url.origin !== new URL(options.baseUrl).origin) throw Error("Probe URL must stay on this isolated application's origin");
       return url.href;
     };
+    let activeStep: z.infer<typeof stepSchema> | undefined;
     try {
       for (const step of parsed.data.steps) {
+        activeStep = step;
         if (Date.now() > deadline) throw Error("Bounded acceptance verification window exhausted");
         stepsExecuted++;
         layer = ["request", "expectJson", "restartBackend"].includes(step.op) ? "backend" : "frontend";
@@ -137,7 +143,21 @@ export async function executeCriterionProbes(options: CriterionVerification & {
     } catch (error) {
       if (error instanceof ProbeAuthoringError) layer = "qa-evidence";
       const summary = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Criterion probe failed";
-      results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary, assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer });
+      // Preserve actionable structure, never body/header/input values. Attribute
+      // and text selector values are redacted; variables stay symbolic.
+      const selectorShape = (value: string) => value.replace(/\[([^\]=]+)=[^\]]*\]/g, "[$1=<redacted>]").replace(/:has-text\([^)]*\)|:text[^ (]*\([^)]*\)/g, ":text(<redacted>)").replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0, 180);
+      const failedStep = activeStep ? {
+        index: stepsExecuted, op: activeStep.op,
+        ...("selector" in activeStep ? { selector: selectorShape(activeStep.selector) } : {}),
+        ...("path" in activeStep && activeStep.op === "request" ? { path: activeStep.path.startsWith("/") && !activeStep.path.startsWith("//") ? activeStep.path.split(/[?#]/)[0].replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0,180) : "<invalid application path>", method: activeStep.method } : {}),
+      } : undefined;
+      const observedControls = options.page ? await options.page.locator("input,select,textarea,button").evaluateAll(elements => elements.slice(0,40).map(el => ({ tag: el.tagName.toLowerCase(), id: el.id.replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0,80), type: (el.getAttribute("type") ?? "").slice(0,30) }))).catch(() => []) : undefined;
+      let observedPagePath: string | undefined;
+      try {
+        const pageUrl = options.page ? new URL(options.page.url()) : undefined;
+        observedPagePath = pageUrl ? (["http:","https:"].includes(pageUrl.protocol) ? pageUrl.pathname.replace(/[A-Za-z0-9_-]{24,}/g,"<redacted>").slice(0,180) : "<non-application page>") : undefined;
+      } catch { /* Diagnostic collection must not replace the actual failure. */ }
+      results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary, assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer, failedStep, ...(observedControls ? { observedControls, observedPagePath } : {}) });
     }
   }
   return results;

@@ -199,3 +199,38 @@ This reuses recovery eligibility and the existing worker workflow; there is no
 new queue, state reset, scheduler, paid execution or project creation. Closed,
 paused, blocked, active-leased and unsupported paid-mode work stays gated. A
 completed project can hand off execution capacity to another waiting project.
+
+
+B frontend remediation succeeded, but a later missing-element QA failure was
+stored only as a timeout, with no failed selector or observed controls. Failed
+criterion evidence now includes the operation, redacted selector/path shape and
+bounded observed control IDs/types/page path. It excludes input values, request
+bodies, headers and query strings. Real-browser/HTTP tests verify these exclusions.
+This gives later QA/development attempts the actual failing target rather than
+forcing them to infer a lost probe from a generic timeout.
+
+B then escalated frontend attempt 14 on a real one-second 429 because its retry
+baseline still referred to an older work window, despite successful intervening
+work. Reopening a DONE task for changed work now records a baseline at its current
+lifetime attempt count, without resetting/deleting any attempt. Reopening pending
+or failed work cannot renew this budget. Completed downstream reviews invalidated
+by a real source change similarly start a new work window; the current failing
+QA/review retains its own existing bound. A deterministic regression preserves
+all prior attempts, permits the new work's bounded retries, and still escalates
+when those retries are exhausted. No maxRetries value is increased.
+
+
+A new bounded remediation budget can start only once per target/causal-review
+retry window. Repeated failures from the same review cannot renew it again,
+even after an intervening developer success. This prevents retry laundering;
+QA and subsequent review ceilings continue to bound automatic correction.
+
+B request req_01m9v7v21cegmr6g4xqqhz03dd estimated 6042 prompt tokens, while the
+provider reported 6709 requested against 6667 remaining. The transmitted JSON
+schema was not included in prompt-only sizing. The compatible adapter and
+budgeting now share one response-format definition, and selected free-route
+schema/framing overhead participates in every shrink pass, fallback pacing and
+routing estimate. Decomposition reserves that same overhead before planning
+prompt increments. Standard/non-schema/verdict calls retain prior estimates.
+Tests verify actual captured request estimates include the transmitted schema
+and that unshrinkable schema overhead is refused rather than silently dropped.

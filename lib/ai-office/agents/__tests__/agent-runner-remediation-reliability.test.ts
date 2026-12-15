@@ -411,3 +411,25 @@ test("a known long cooldown defers without a provider call or consuming an attem
     assert.equal(calls, 0);
   });
 });
+
+
+test("free request pacing and routing evidence include the transmitted wire schema", async () => {
+  const prior=process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS;
+  process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS="wire-schema-model";
+  try {
+    await withProject([],async({t,projectId,taskId})=>{
+      upsertModel(t.db,"groq","wire-schema-model",["CODING","GENERAL"]);
+      let prompt="",calls=0;
+      await executeTask(t.db,taskId,{...offlineOptions,freeProviderFetchImpl:(async(_url,init)=>{
+        const body=JSON.parse(String(init?.body));assert.equal(body.response_format.type,"json_schema");prompt=body.messages[0].content;calls++;
+        return jsonResponse(500,{error:{code:"synthetic_upstream_error"}});
+      }) as typeof fetch});
+      assert.equal(calls,1);
+      const {estimateTokens}=await import("../../context/token-estimate.ts");
+      const {compatibleSchemaInputTokens}=await import("../../providers/openai-compatible/request-format.ts");
+      const row=t.db.prepare("SELECT payload FROM messages_events WHERE projectId=? AND type='model.request' ORDER BY createdAt DESC LIMIT 1").get(projectId)!;
+      const recorded=JSON.parse(String(row.payload));
+      assert.equal(recorded.estimatedInputTokens,estimateTokens(prompt)+compatibleSchemaInputTokens("groq","wire-schema-model"));
+    });
+  } finally {if(prior===undefined)delete process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS;else process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS=prior;}
+});
