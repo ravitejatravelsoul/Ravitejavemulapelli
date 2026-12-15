@@ -215,8 +215,7 @@ async function main(): Promise<void> {
     // cross-project CAS failures and could overwrite a concurrent Office Close.
 
     if (awaitsScheduledRecovery(outcome.detail)) {
-      log("Known provider cooldown exceeds the active dispatch window — durable pending work awaits scheduled recovery; no task attempt consumed.");
-      return;
+      log("Current task has a known long capacity wait; checking other eligible work without redispatching that wait.");
     }
 
     if (noDispatch) {

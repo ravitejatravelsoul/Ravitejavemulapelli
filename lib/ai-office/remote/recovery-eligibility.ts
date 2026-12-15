@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { findEligibleTasks } from "../runner/eligibility.ts";
 import { findStaleLeasedTasks } from "../domain/tasks.ts";
 import { hydrateEphemeralDb, type OfficeRemoteState } from "./remote-state-store.ts";
+import { awaitsScheduledRecovery } from "../runner/dispatch-policy.ts";
 import type { ProjectBundle } from "./project-bundle.ts";
 
 /** The index enumerates IDs; its status is a cache and may predate owner
@@ -25,10 +26,18 @@ export async function findRecoverableRemoteProjects(office: OfficeRemoteState, i
 
 /** Read-only dispatch decision. Only the normal runner may recover an expired
  * execution lease and apply its bounded interruption/retry policy. */
-export function hasRecoverableRemoteWork(db: DatabaseSync, projectId: string, asOf = Date.now()): boolean {
+function hasLongCapacityWait(db: DatabaseSync, projectId: string, taskId: string, asOf: number): boolean {
+  const event=db.prepare("SELECT type,payload,createdAt FROM messages_events WHERE projectId=? AND json_extract(payload,'$.taskId')=? AND type IN ('task.free_routing_deferred','task.retried','task.remediation_window_started','task.executed') AND (type!='task.executed' OR json_extract(payload,'$.outcome')!='deferred') ORDER BY createdAt DESC,rowid DESC LIMIT 1").get(projectId,taskId);
+  if(event?.type!=="task.free_routing_deferred")return false;
+  const payload=JSON.parse(String(event.payload));
+  const deferredUntil=Number(payload.deferredUntil ?? (Number(event.createdAt)+Number(payload.retryAfterMs)));
+  return awaitsScheduledRecovery({outcome:"deferred",deferredUntil},asOf);
+}
+
+export function hasRecoverableRemoteWork(db: DatabaseSync, projectId: string, asOf = Date.now(), respectCapacityWaits = false): boolean {
   const project = db.prepare("SELECT status FROM projects WHERE id=?").get(projectId);
   if (project?.status !== "IN_PROGRESS") return false;
-  return findEligibleTasks(db, asOf).some(task => task.projectId === projectId) ||
+  return findEligibleTasks(db, asOf).some(task => task.projectId === projectId && (!respectCapacityWaits || !hasLongCapacityWait(db,projectId,task.id,asOf))) ||
     findStaleLeasedTasks(db, asOf).some(task => task.projectId === projectId && task.status === "IN_PROGRESS");
 }
 
@@ -45,7 +54,7 @@ export async function chooseNextRemoteProject(office: OfficeRemoteState, index: 
     if (!bundle || !project || !(project.routingMode === "FREE_MULTI_MODEL" || (project.provider === "simulated" && project.aiMode === "SIMULATED"))) continue;
     const db = hydrateEphemeralDb(office, bundle);
     try {
-      if (hasRecoverableRemoteWork(db, id)) candidates.push({ id, lastActivity: Math.max(0, ...(bundle.tables.tasks ?? []).map(row => Number(row.updatedAt) || 0)) });
+      if (hasRecoverableRemoteWork(db, id, Date.now(), true)) candidates.push({ id, lastActivity: Math.max(0, ...(bundle.tables.tasks ?? []).map(row => Number(row.updatedAt) || 0)) });
     } finally { db.close(); }
   }
   candidates.sort((a,b) => a.lastActivity - b.lastActivity || a.id.localeCompare(b.id));

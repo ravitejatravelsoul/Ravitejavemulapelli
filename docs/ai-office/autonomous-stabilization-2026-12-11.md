@@ -234,3 +234,12 @@ routing estimate. Decomposition reserves that same overhead before planning
 prompt increments. Standard/non-schema/verdict calls retain prior estimates.
 Tests verify actual captured request estimates include the transmitted schema
 and that unshrinkable schema overhead is refused rather than silently dropped.
+
+
+Fair continuation also respects durable long-capacity deferrals. It can serve
+another ready project when one task awaits capacity; once all pending work has
+known long waits it ends the active chain, rather than bouncing idle jobs between
+projects. The existing five-minute active retry window and scheduled recovery
+semantics remain. Explicit later retry/real execution supersedes a stale wait.
+Regression tests cover the capacity-only case, alternate waiting work, closed
+Office controls and zero attempts while dispatch decisions are read-only.

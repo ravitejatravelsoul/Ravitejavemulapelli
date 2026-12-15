@@ -1462,7 +1462,7 @@ export async function executeTask(
       if (availableAt !== null && availableAt > Date.now()) {
         updateTaskStatus(db, task.id, "PENDING");
         recordEvent(db, { projectId: project.id, type: "task.free_routing_deferred", actor: "system",
-          payload: { taskId: task.id, roleId: role.id, requiredCapabilities: freeCapabilities, retryAfterMs: Math.max(0, availableAt - Date.now()) } });
+          payload: { taskId: task.id, roleId: role.id, requiredCapabilities: freeCapabilities, deferredUntil: availableAt, retryAfterMs: Math.max(0, availableAt - Date.now()) } });
         return { outcome: "deferred", deferredUntil: availableAt, task: getTask(db, task.id)!, reason: `Every qualified free model for ${freeCapabilities.join(" + ")} is cooling down after a provider failure or rate limit; retrying when the earliest cooldown ends.` };
       }
     }

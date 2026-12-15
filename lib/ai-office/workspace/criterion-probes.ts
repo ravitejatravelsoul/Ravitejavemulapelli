@@ -44,6 +44,13 @@ function atPath(data: unknown, path: string): unknown {
   return current;
 }
 
+/** Diagnostics retain known route structure, not arbitrary user/token segments. */
+function probePathShape(path: string): string {
+  if (!path.startsWith("/") || path.startsWith("//")) return "<invalid application path>";
+  const known=new Set(["api","auth","login","logout","register","task","tasks","user","users","session","sessions","transaction","transactions","expense","expenses","item","items","categories","category","reports","settings","health","__office_health","backup","export","import","recurring","search","filter"]);
+  return path.split(/[?#]/)[0].split("/").map(part=>!part || known.has(part.toLowerCase()) || /^\{\{\w+\}\}$/.test(part) ? part : ":segment").join("/").slice(0,180);
+}
+
 /** Model-authored data, interpreted by trusted code. No eval, shell, arbitrary
  * URLs or claimed PASS statuses. Only observed assertions become evidence. */
 export async function executeCriterionProbes(options: CriterionVerification & {
@@ -145,17 +152,17 @@ export async function executeCriterionProbes(options: CriterionVerification & {
       const summary = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Criterion probe failed";
       // Preserve actionable structure, never body/header/input values. Attribute
       // and text selector values are redacted; variables stay symbolic.
-      const selectorShape = (value: string) => value.replace(/\[([^\]=]+)=[^\]]*\]/g, "[$1=<redacted>]").replace(/:has-text\([^)]*\)|:text[^ (]*\([^)]*\)/g, ":text(<redacted>)").replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0, 180);
+      const selectorShape = (value: string) => value.replace(/\[[\s\S]*$/, "[<redacted>]").replace(/:(?:has-text|text(?:-is|-matches)?)\([\s\S]*$/, ":text(<redacted>)").replace(/[=\"'][\s\S]*$/, "=<redacted>").replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0, 180);
       const failedStep = activeStep ? {
         index: stepsExecuted, op: activeStep.op,
         ...("selector" in activeStep ? { selector: selectorShape(activeStep.selector) } : {}),
-        ...("path" in activeStep && activeStep.op === "request" ? { path: activeStep.path.startsWith("/") && !activeStep.path.startsWith("//") ? activeStep.path.split(/[?#]/)[0].replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0,180) : "<invalid application path>", method: activeStep.method } : {}),
+        ...("path" in activeStep && activeStep.op === "request" ? { path: probePathShape(activeStep.path), method: activeStep.method } : {}),
       } : undefined;
       const observedControls = options.page ? await options.page.locator("input,select,textarea,button").evaluateAll(elements => elements.slice(0,40).map(el => ({ tag: el.tagName.toLowerCase(), id: el.id.replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0,80), type: (el.getAttribute("type") ?? "").slice(0,30) }))).catch(() => []) : undefined;
       let observedPagePath: string | undefined;
       try {
         const pageUrl = options.page ? new URL(options.page.url()) : undefined;
-        observedPagePath = pageUrl ? (["http:","https:"].includes(pageUrl.protocol) ? pageUrl.pathname.replace(/[A-Za-z0-9_-]{24,}/g,"<redacted>").slice(0,180) : "<non-application page>") : undefined;
+        observedPagePath = pageUrl ? (["http:","https:"].includes(pageUrl.protocol) ? probePathShape(pageUrl.pathname) : "<non-application page>") : undefined;
       } catch { /* Diagnostic collection must not replace the actual failure. */ }
       results.push({ criterionKey: criterion.criterionKey, status: "FAIL", summary, assertions, stepsExecuted, durationMs: Date.now() - started, failureLayer: layer, failedStep, ...(observedControls ? { observedControls, observedPagePath } : {}) });
     }

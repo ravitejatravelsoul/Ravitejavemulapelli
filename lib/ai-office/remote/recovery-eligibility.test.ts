@@ -64,3 +64,28 @@ test("continuation serves the oldest authoritative pending project and never mut
     let reads=0;assert.equal(await chooseNextRemoteProject({...DEFAULT_OFFICE_REMOTE_STATE,state:"CLOSED"},index,async()=>{reads++;return null;}),null);assert.equal(reads,0);
   } finally {db.close();}
 });
+
+
+test("fair continuation skips known long waits without creating an idle dispatch loop", async () => {
+  const {recordEvent}=await import("../domain/events.ts");
+  const db=hydrateEphemeralDb(DEFAULT_OFFICE_REMOTE_STATE,null);
+  try {
+    const {project}=createProjectWithIdea(db,{ownerId:"remote-owner",title:"Cooling down",rawIdeaText:"App"});
+    const task=createTask(db,{projectId:project.id,roleId:"frontend-developer",title:"Build"});
+    db.prepare("UPDATE projects SET status='IN_PROGRESS' WHERE id=?").run(project.id);
+    const until=Date.now()+30*60_000;
+    recordEvent(db,{projectId:project.id,type:"task.free_routing_deferred",actor:"system",payload:{taskId:task.id,deferredUntil:until,retryAfterMs:30*60_000}});
+    assert.equal(hasRecoverableRemoteWork(db,project.id,Date.now()),true,"scheduled recovery remains authoritative");
+    assert.equal(hasRecoverableRemoteWork(db,project.id,Date.now(),true),false);
+    assert.equal(await chooseNextRemoteProject(DEFAULT_OFFICE_REMOTE_STATE,[project],async()=>dumpProjectBundle(db,project.id)),null);
+    const other=createProjectWithIdea(db,{ownerId:"remote-owner",title:"Other eligible work",rawIdeaText:"App"}).project;
+    createTask(db,{projectId:other.id,roleId:"frontend-developer",title:"Build"});
+    db.prepare("UPDATE projects SET status='IN_PROGRESS' WHERE id=?").run(other.id);
+    const bundles=new Map([project,other].map(p=>[p.id,dumpProjectBundle(db,p.id)]));
+    assert.equal(await chooseNextRemoteProject(DEFAULT_OFFICE_REMOTE_STATE,[project,other],async id=>bundles.get(id)!),other.id,"capacity waits must not starve another pending project");
+    assert.equal(hasRecoverableRemoteWork(db,project.id,until-60_000,true),true,"short waits retain the existing active retry window");
+    recordEvent(db,{projectId:project.id,type:"task.retried",actor:"remote-owner",payload:{taskId:task.id}});
+    assert.equal(hasRecoverableRemoteWork(db,project.id,Date.now(),true),true,"an explicit later retry supersedes the old deferral");
+    assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM task_attempts").get()!.n),0);
+  } finally {db.close();}
+});
