@@ -60,15 +60,16 @@ test("invalid QA actions remain failed evidence and never interact with arbitrar
       {status:"PASS",details:{criterionKey:"real-defect",probe:{steps:[{op:"expectText",selector:"output",text:"wrong",exact:true}]}}},
       {status:"PASS",details:{criterionKey:"secret-selector",probe:{steps:[{op:"fill",selector:'input[value="PRIVATE]VALUE"]',value:"unused"}]}}},
       {status:"PASS",details:{criterionKey:"secret-text-selector",probe:{steps:[{op:"click",selector:"text=PRIVATE_VALUE"}]}}},
+      {status:"PASS",details:{criterionKey:"invalid-syntax",probe:{steps:[{op:"click",selector:'button:contains("PRIVATE_VALUE")'}]}}},
     ];
     const results=await executeCriterionProbes({page,api:page.context().request,baseUrl:"http://127.0.0.1:1",criteria:claims.map(c=>({criterionKey:c.details.criterionKey})),claims});
-    assert.deepEqual(results.map(r=>r.status),["FAIL","FAIL","PASS","FAIL","FAIL","FAIL"]);
+    assert.deepEqual(results.map(r=>r.status),["FAIL","FAIL","PASS","FAIL","FAIL","FAIL","FAIL"]);
     assert.deepEqual(results[0].failedStep,{index:1,op:"fill",selector:"#type"});
     assert.ok(results[0].observedControls?.some(c=>c.tag==="select"&&c.id==="type"));
     assert.equal(JSON.stringify(results).includes("PRIVATE"),false); assert.equal(JSON.stringify(results).includes("VALUE"),false);
     assert.equal(results[0].failureLayer,"qa-evidence");assert.match(results[0].summary,/Use select/);
     assert.equal(results[1].failureLayer,"qa-evidence");assert.match(results[1].summary,/matched 2/);
-    assert.equal(results[3].failureLayer,"frontend"); assert.equal(results[4].failedStep?.selector,"input[<redacted>]"); assert.equal(results[5].failedStep?.selector,"text=<redacted>");
+    assert.equal(results[3].failureLayer,"frontend"); assert.equal(results[4].failedStep?.selector,"input[<redacted>]"); assert.equal(results[5].failedStep?.selector,"text=<redacted>"); assert.equal(results[6].failureLayer,"qa-evidence"); assert.match(results[6].summary,/:has-text/);
     assert.equal(await page.locator("output").innerText(),"untouched");
     assert.equal(await page.locator("#type").inputValue(),"income");
   } finally {await browser.close();}

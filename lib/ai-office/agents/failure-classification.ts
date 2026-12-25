@@ -48,6 +48,8 @@ export function isOperationalFailureReason(reason: string): boolean {
     /did not match the expected structured shape/.test(reason) ||
     /^Execution timed out after/.test(reason) ||
     /^(?:Full-stack integration check failed: |Backend verification failed: )Operational:/.test(reason) ||
+    /^No eligible free model is currently enabled\/healthy for capability /.test(reason) ||
+    /^This task's own required context did not fit any free-tier route's token budget/.test(reason) ||
     /^Operational:/.test(reason)
   );
 }

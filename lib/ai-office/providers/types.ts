@@ -51,6 +51,8 @@ export interface TaskContext {
    * every other role and for legacy/pure-text projects with no workspace.
    */
   relevantFiles?: Array<{ path: string; content: string }>;
+  /** Exact bounded interface fragments that must survive free-QA file shrinking. */
+  sourceInterfaces?: Array<{ path: string; excerpts: string[] }>;
   /**
    * Explicit, deterministic scenario selector for `SimulatedAdapter` —
    * never random. Omitted (or "success") is the default happy path.

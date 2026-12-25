@@ -71,6 +71,8 @@ export interface OptimizeContextInput {
   inputTokenCeiling?: number;
   /** Input tokens outside messages, such as a transmitted provider JSON schema. */
   requestOverheadTokens?: number;
+  /** Selected qualified low-effort review routes can reserve less hidden reasoning. */
+  reasoningReserveTokens?: number;
 }
 
 function estimateForContext(role: string, instructions: string, context: TaskContext, requestOverheadTokens = 0): number {
@@ -157,7 +159,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
   // standard/paid and direct Ollama projects retain their existing ceilings.
   const ceiling = input.inputTokenCeiling !== undefined && input.inputTokenCeiling > 0 ? input.inputTokenCeiling : Number.POSITIVE_INFINITY;
   const budget = { ...baseBudget, maxOutputTokens: baseBudget.maxOutputTokens +
-    (input.routingMode === "FREE_MULTI_MODEL" ? FREE_REASONING_OUTPUT_RESERVE : 0),
+    (input.routingMode === "FREE_MULTI_MODEL" ? Math.max(0,Math.min(FREE_REASONING_OUTPUT_RESERVE,input.reasoningReserveTokens ?? FREE_REASONING_OUTPUT_RESERVE)) : 0),
     targetEstimatedInputTokens: Math.min(baseBudget.targetEstimatedInputTokens, ceiling),
     burstEstimatedInputTokens: Math.min(baseBudget.burstEstimatedInputTokens, ceiling) };
   const sectionsIncluded = new Set<string>(["authoritative-request", "provider-contract"]);

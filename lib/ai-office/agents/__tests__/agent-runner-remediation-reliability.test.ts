@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb } from "../../db/test-helpers.ts";
 import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea } from "../../domain/projects.ts";
-import { createTask } from "../../domain/tasks.ts";
+import { createTask, createTaskWithDependencies } from "../../domain/tasks.ts";
 import { listAiUsageForProject } from "../../domain/budget.ts";
 import { recordFailure } from "../../domain/project-outputs.ts";
 import { upsertWorkspaceFileRecord } from "../../domain/workspace.ts";
@@ -432,4 +432,19 @@ test("free request pacing and routing evidence include the transmitted wire sche
       assert.equal(recorded.estimatedInputTokens,estimateTokens(prompt)+compatibleSchemaInputTokens("groq","wire-schema-model"));
     });
   } finally {if(prior===undefined)delete process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS;else process.env.AI_OFFICE_GROQ_JSON_SCHEMA_MODELS=prior;}
+});
+
+
+test("an unsplittable QA input-budget failure cannot reopen completed application code", async () => {
+  await withProject([],async({t,projectId,taskId})=>{
+    upsertModel(t.db,"groq","budget-failure-model",["CODING","GENERAL"]);
+    rawUpsert(t.db,{provider:"groq",modelId:"budget-failure-model",displayName:"Budget fixture",capabilities:["TEST_GENERATION","REVIEW","STRUCTURED_OUTPUT"],structuredOutput:true});
+    t.db.prepare("UPDATE tasks SET status='DONE' WHERE id=?").run(taskId);
+    const {task:qa}=createTaskWithDependencies(t.db,{projectId,roleId:"qa-agent",title:"Verify",dependsOnTaskIds:[taskId]});
+    let calls=0;
+    const result=await executeTask(t.db,qa.id,{...offlineOptions,contextOverride:{projectId,taskId:qa.id,roleId:"qa-agent",taskTitle:"Verify",projectSummary:"",authoritativeUserRequest:"Required immutable specification ".repeat(15000),projectTitle:"Budget",relevantArtifacts:[],relevantDecisions:[]},freeProviderFetchImpl:(async()=>{calls++;throw Error("must not send");}) as typeof fetch});
+    assert.equal(calls,0);assert.equal(result.outcome,"retried");
+    assert.equal(t.db.prepare("SELECT status FROM tasks WHERE id=?").get(taskId)!.status,"DONE");
+    assert.equal(getModelRegistryEntry(t.db,"groq","budget-failure-model")!.recentFailureCount,0);
+  });
 });

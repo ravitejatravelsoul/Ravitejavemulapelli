@@ -530,3 +530,42 @@ test("transmitted schema input participates in sizing and cannot be silently dis
     assert.ok(blocked.telemetry.estimatedInputTokens>=8001);
   } finally {t.close();}
 });
+
+
+test("low-effort review reserve retains the answer allowance without changing standard budgets", async () => {
+  const {compatibleReviewReasoningReserve}=await import("../../providers/openai-compatible/request-format.ts");
+  const prior=process.env.AI_OFFICE_GROQ_REASONING_EFFORT;process.env.AI_OFFICE_GROQ_REASONING_EFFORT="low";
+  const t=createTestDb();
+  try {
+    assert.equal(compatibleReviewReasoningReserve("groq","openai/gpt-oss-120b"),2048);
+    assert.equal(compatibleReviewReasoningReserve("groq","unknown"),4096);
+    const {project}=setupProject(t),task=createTask(t.db,{projectId:project.id,roleId:"qa-agent",title:"Review"}),role=getAgentRole(t.db,task.roleId)!;
+    const context=await buildTaskContext(t.db,task,role,{attemptNumber:1});
+    const low=await optimizeContextForPaidCall({db:t.db,task,role,context,capability:"REVIEW",routingMode:"FREE_MULTI_MODEL",reasoningReserveTokens:2048});
+    const normal=await optimizeContextForPaidCall({db:t.db,task,role,context,capability:"REVIEW"});
+    if (!low.ok || !normal.ok) assert.fail("Review contexts must fit");
+    assert.equal(low.allowedOutputTokens,1536+2048);assert.equal(normal.allowedOutputTokens,1536);
+    assert.equal(low.allowedOutputTokens-2048,normal.allowedOutputTokens);
+  } finally {t.close();if(prior===undefined)delete process.env.AI_OFFICE_GROQ_REASONING_EFFORT;else process.env.AI_OFFICE_GROQ_REASONING_EFFORT=prior;}
+});
+
+test("free QA retains real tail routes when full files are shrunk away", async () => {
+  await withWorkspace(async()=>{
+    const t=createTestDb();
+    try {
+      const {project}=createProjectWithIdea(t.db,{title:"API",rawIdeaText:"Test task CRUD",ownerId:getOwner(t.db)!.id,routingMode:"FREE_MULTI_MODEL"});
+      const task=createTask(t.db,{projectId:project.id,roleId:"qa-agent",title:"Verify API"}),role=getAgentRole(t.db,task.roleId)!;
+      const code="// padding\n".repeat(1200)+"app.post('/auth/login', loginHandler);\napp.put('/api/tasks/:id', authenticate, updateTask);";
+      await writeFile(project.id,"server.js",code);upsertWorkspaceFileRecord(t.db,{projectId:project.id,path:"server.js",sizeBytes:code.length,roleId:"backend-developer",taskId:task.id});
+      const context=await buildTaskContext(t.db,task,role,{attemptNumber:1});
+      assert.ok(context.sourceInterfaces?.some(s=>s.excerpts.some(line=>line.includes("/api/tasks/:id"))));
+      const {buildPrompt}=await import("../../providers/shared/structured-output-contract.ts");
+      const withoutBodies={...context,relevantFiles:[],remediationContext:undefined};
+      const prompt=buildPrompt({role:role.id,task:withoutBodies,instructions:"Verify"});
+      assert.ok(prompt.includes("app.put('/api/tasks/:id'"));assert.ok(prompt.includes("app.post('/auth/login'"));
+      const bounded=context.sourceInterfaces!.reduce((n,s)=>n+s.excerpts.reduce((m,line)=>m+line.length+s.path.length+4,0),0);
+      assert.ok(bounded<=2000);
+      assert.ok(!prompt.includes("// padding"));
+    } finally {t.close();}
+  });
+});

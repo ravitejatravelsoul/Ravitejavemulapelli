@@ -1,3 +1,5 @@
+import { sourceInterfaceExcerpts } from "../context/source-interfaces.ts";
+import { listWorkspaceFileRecords } from "../domain/workspace.ts";
 import { compactFailureEvidence } from "./failure-evidence.ts";
 import { isOperationalFailureReason } from "./failure-classification.ts";
 import "server-only";
@@ -8,7 +10,7 @@ import type { TaskRow } from "../domain/tasks.ts";
 import { listArtifactsForProject, listDecisionsForProject, listUnresolvedFailures } from "../domain/project-outputs.ts";
 import { listAcceptanceCriteriaForProject } from "../domain/acceptance-criteria.ts";
 import { getProjectMemory } from "../domain/project-memory.ts";
-import { getProject, getProjectIdea } from "../domain/projects.ts";
+import { getProject, getProjectIdea, isFreeRouting } from "../domain/projects.ts";
 import type { TaskContext, RemediationContext } from "../providers/types.ts";
 import { workspaceExists, listFiles, readFile } from "../workspace/workspace-service.ts";
 import { isDevelopmentRole } from "./remediation.ts";
@@ -123,6 +125,17 @@ async function buildRelevantFiles(projectId: string): Promise<Array<{ path: stri
   return files;
 }
 
+async function buildSourceInterfaces(db: DatabaseSync, projectId: string) {
+  if(!workspaceExists(projectId))return [];
+  const records=listWorkspaceFileRecords(db,projectId);
+  const paths=(records.length?records.map(row=>row.path):await listFiles(projectId))
+    .filter(path=>/\.(?:html|[cm]?js|tsx?)$/i.test(path)&&!/(?:^|\/)(?:node_modules|\.git|\.next|dist|build)(?:\/|$)/.test(path))
+    .sort((a,b)=>Number(/server|route|api/i.test(b))-Number(/server|route|api/i.test(a))||a.localeCompare(b)).slice(0,8);
+  const files=[];
+  for(const path of paths)files.push({path,content:(await readFile(projectId,path)).slice(0,64000)});
+  return sourceInterfaceExcerpts(files);
+}
+
 /**
  * `SimulatedAdapter`'s fixture scenario ("success"/"failure"/
  * "retry-success") when nothing explicitly overrides it. Real runner
@@ -225,6 +238,7 @@ export async function buildTaskContext(
     relevantArtifacts,
     relevantDecisions,
     relevantFiles,
+    ...(role.id === "qa-agent" && project && isFreeRouting(project) ? {sourceInterfaces:await buildSourceInterfaces(db,task.projectId)} : {}),
     acceptanceCriteria,
     workPackageContext,
     scenario: options.scenario ?? defaultScenarioForAttempt(options.attemptNumber),

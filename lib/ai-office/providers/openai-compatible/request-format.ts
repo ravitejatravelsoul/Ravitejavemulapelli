@@ -15,3 +15,11 @@ export function compatibleSchemaInputTokens(provider: string, model: string, res
   const format=compatibleResponseFormat(provider,model,responseMode);
   return format.type==="json_schema" ? estimateTokens(JSON.stringify(format))+32 : 0;
 }
+
+
+/** Low effort leaves more room for review input without increasing its answer
+ * allowance. Unknown models/settings retain the existing conservative reserve. */
+export function compatibleReviewReasoningReserve(provider: string, model: string): number {
+  return provider === "groq" && ["openai/gpt-oss-20b","openai/gpt-oss-120b"].includes(model)
+    && process.env.AI_OFFICE_GROQ_REASONING_EFFORT === "low" ? 2048 : 4096;
+}

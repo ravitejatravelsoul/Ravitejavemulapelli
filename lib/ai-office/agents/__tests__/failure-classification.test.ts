@@ -41,3 +41,11 @@ describe("isOperationalFailureReason", () => {
     assert.equal(isOperationalFailureReason("Claude request failed: 400 {\"type\":\"error\"...}"), false);
   });
 });
+
+
+test("legacy and current budget/routing failures cannot blame application code", () => {
+  assert.equal(isOperationalFailureReason("This task's own required context did not fit any free-tier route's token budget, and splitting did not help."),true);
+  assert.equal(isOperationalFailureReason("Operational: This task's own required context did not fit any free-tier route's token budget."),true);
+  assert.equal(isOperationalFailureReason("No eligible free model is currently enabled/healthy for capability REVIEW"),true);
+  assert.equal(isOperationalFailureReason("Full-stack integration check failed: Mandatory criterion task_create: API expected HTTP 200, observed 404"),false);
+});

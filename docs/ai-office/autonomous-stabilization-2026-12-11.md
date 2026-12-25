@@ -243,3 +243,34 @@ projects. The existing five-minute active retry window and scheduled recovery
 semantics remain. Explicit later retry/real execution supersedes a stale wait.
 Regression tests cover the capacity-only case, alternate waiting work, closed
 Office controls and zero attempts while dispatch decisions are read-only.
+
+
+### QA source grounding and operational budget recovery
+
+D's real context trace recorded a 2,074-token learned input ceiling with a
+5,632-token output allowance. Shrinking removed every source file, yet the
+remaining required context plus wire schema still needed 2,917 tokens. This
+was an operational refusal, but its unprefixed message incorrectly reopened
+completed developer tasks. Both current and persisted controlled budget/model
+availability messages now classify as operational; genuine HTTP failures remain
+application evidence. No health, qualification, admission history or task state
+is reset.
+
+For known Groq GPT-OSS REVIEW calls configured with low reasoning effort, the
+reasoning reserve is 2,048 tokens while retaining the 1,536-token answer allowance.
+Other roles, models and settings keep their previous allowance. Truncation
+continues to fail closed. Bounded exact source route/control fragments remain
+in free QA context when full files shrink away; they are explicitly incomplete
+source data, not inferred behavior. A read-only reconstruction of D's current
+packet fits at 3,283 estimated input tokens plus the 3,584 output ceiling, with
+actual login/task routes retained and zero provider calls.
+
+G's actual jQuery :contains selector error is now QA-authoring evidence rather
+than a frontend defect. The contract explains supported Playwright selectors.
+Raw browser exception text is not persisted because it can contain selector
+values; safe failed-step/control diagnostics remain available.
+
+Validation before runtime advancement: full local AI Office suite 1,274 passed,
+zero failed, 27 Docker-dependent local skips; TypeScript and changed-file ESLint
+passed. Exact Linux/Docker validation and real project acceptance are recorded
+separately; local skips are not claimed as Docker passes.

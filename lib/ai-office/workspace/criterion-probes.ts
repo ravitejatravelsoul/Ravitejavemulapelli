@@ -148,11 +148,17 @@ export async function executeCriterionProbes(options: CriterionVerification & {
       if (!assertions) { layer = "qa-evidence"; throw Error("Probe did not execute any assertion"); }
       results.push({ criterionKey: criterion.criterionKey, status: "PASS", summary: "Mandatory criterion probe executed and all observed assertions passed.", assertions, stepsExecuted, durationMs: Date.now() - started });
     } catch (error) {
-      if (error instanceof ProbeAuthoringError) layer = "qa-evidence";
-      const summary = error instanceof Error ? error.message.split("\n")[0].slice(0, 250) : "Criterion probe failed";
+      const message = error instanceof Error ? error.message : "Criterion probe failed";
+      const selectorError = activeStep && "selector" in activeStep;
+      const invalidSelector = selectorError && /not a valid selector|Unexpected token|Unknown engine|Error while parsing selector|querySelectorAll.*SyntaxError|SyntaxError.*querySelectorAll/i.test(message);
+      if (error instanceof ProbeAuthoringError || invalidSelector) layer = "qa-evidence";
+      const summary = invalidSelector ? "QA selector syntax is unsupported. Use a unique CSS/Playwright selector; use :has-text instead of jQuery :contains."
+        : error instanceof ProbeAuthoringError ? message.slice(0,250)
+        : selectorError ? (/Browser assertion failed/.test(message) ? "Browser assertion did not match the observed UI." : `Browser ${activeStep?.op ?? "action"} could not complete on the specified target.`)
+        : message.split("\n")[0].slice(0,250);
       // Preserve actionable structure, never body/header/input values. Attribute
       // and text selector values are redacted; variables stay symbolic.
-      const selectorShape = (value: string) => value.replace(/\[[\s\S]*$/, "[<redacted>]").replace(/:(?:has-text|text(?:-is|-matches)?)\([\s\S]*$/, ":text(<redacted>)").replace(/[=\"'][\s\S]*$/, "=<redacted>").replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0, 180);
+      const selectorShape = (value: string) => value.replace(/\[[\s\S]*$/, "[<redacted>]").replace(/:(?:has-text|contains|text(?:-is|-matches)?)\([\s\S]*$/, ":text(<redacted>)").replace(/[=\"'][\s\S]*$/, "=<redacted>").replace(/[A-Za-z0-9_-]{24,}/g, "<redacted>").slice(0, 180);
       const failedStep = activeStep ? {
         index: stepsExecuted, op: activeStep.op,
         ...("selector" in activeStep ? { selector: selectorShape(activeStep.selector) } : {}),

@@ -1,4 +1,4 @@
-import { compatibleSchemaInputTokens } from "../providers/openai-compatible/request-format.ts";
+import { compatibleSchemaInputTokens, compatibleReviewReasoningReserve } from "../providers/openai-compatible/request-format.ts";
 import { getFreeEligibility } from "../providers/free/free-provider-config.ts";
 import { isFreeRouting } from "../domain/projects.ts";
 import "server-only";
@@ -1420,8 +1420,11 @@ export async function executeTask(
 
   const freeCapabilities = requiredCapabilitiesForTask(role.id, task.title);
   const configuredFreeInputCeiling = getFreeTierConservativeInputCeiling();
-  const anticipatedOutputCap = getCapabilityContextBudget(capabilityForRole(role.id)).maxOutputTokens + FREE_REASONING_OUTPUT_RESERVE;
-  const eligibleBeforeSizing = isFreeRouting(project) ? selectFreeModel(db, { capability: freeCapabilities[0]!, requiredCapabilities: freeCapabilities, estimatedOutputTokens: anticipatedOutputCap }) : null;
+  const defaultOutputCap = getCapabilityContextBudget(capabilityForRole(role.id)).maxOutputTokens + FREE_REASONING_OUTPUT_RESERVE;
+  const eligibleBeforeSizing = isFreeRouting(project) ? selectFreeModel(db, { capability: freeCapabilities[0]!, requiredCapabilities: freeCapabilities, estimatedOutputTokens: defaultOutputCap }) : null;
+  const freeReasoningReserve = capabilityForRole(role.id) === "REVIEW" && eligibleBeforeSizing?.candidates.length
+    ? Math.max(...eligibleBeforeSizing.candidates.map(candidate=>compatibleReviewReasoningReserve(candidate.provider,candidate.modelId))) : FREE_REASONING_OUTPUT_RESERVE;
+  const anticipatedOutputCap = getCapabilityContextBudget(capabilityForRole(role.id)).maxOutputTokens + freeReasoningReserve;
   const freeSchemaInputTokens = eligibleBeforeSizing?.candidates.length ? Math.max(...eligibleBeforeSizing.candidates.map(candidate=>compatibleSchemaInputTokens(candidate.provider,candidate.modelId))) : 0;
   const providerAwareInputCeiling = eligibleBeforeSizing?.candidates.length ? Math.min(configuredFreeInputCeiling, Math.max(...eligibleBeforeSizing.candidates.map(candidate => {
     const known = providerTokenBudgets.get(`${candidate.provider}:${candidate.modelId}`);
@@ -1443,6 +1446,7 @@ export async function executeTask(
         routingMode: "FREE_MULTI_MODEL",
         inputTokenCeiling: providerAwareInputCeiling,
         requestOverheadTokens: freeSchemaInputTokens,
+        reasoningReserveTokens: freeReasoningReserve,
       })
     : null;
 
@@ -1519,12 +1523,12 @@ export async function executeTask(
   }
 
   if (freeContext?.ok && !options.provider && !claudeCall) {
-    const answerCeiling = Math.max(1, freeContext.allowedOutputTokens - FREE_REASONING_OUTPUT_RESERVE);
+    const answerCeiling = Math.max(1, freeContext.allowedOutputTokens - freeReasoningReserve);
     const estimatedReply = estimateRequiredResponseTokens(role, context.acceptanceCriteria ?? []);
     if (estimatedReply > answerCeiling) {
       const decomposition = attemptTaskDecomposition(db, { task, role, baseContext: context, ceilingTokens: Math.max(1,providerAwareInputCeiling-freeSchemaInputTokens), outputCeilingTokens: answerCeiling });
       if (decomposition) {
-        recordEvent(db, { projectId: project.id, type: "task.output_budget_decomposed", actor: "system", payload: { taskId: task.id, roleId: role.id, estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedResponseTokens: estimatedReply, answerCeiling, reasoningReserve: FREE_REASONING_OUTPUT_RESERVE, workPackageTaskIds: decomposition.workPackages.map(t => t.id) } });
+        recordEvent(db, { projectId: project.id, type: "task.output_budget_decomposed", actor: "system", payload: { taskId: task.id, roleId: role.id, estimatedInputTokens: freeContext.telemetry.estimatedInputTokens, estimatedResponseTokens: estimatedReply, answerCeiling, reasoningReserve: freeReasoningReserve, workPackageTaskIds: decomposition.workPackages.map(t => t.id) } });
         return { outcome: "decomposed", task: getTask(db, task.id)!, reason: "Split executable QA evidence into dependency-aware increments before dispatch; the response budget, not just the input size, required decomposition." };
       }
     }
@@ -1605,8 +1609,8 @@ export async function executeTask(
       // health/availability at all and was actively misleading anyone
       // debugging a real routing failure from this message alone.
       modelSelectionFailureReason = freeContext?.ok
-        ? `No eligible free model is currently enabled/healthy for capability ${capability} (checked every configured free provider's registry — Groq/Gemini/OpenRouter/Ollama).`
-        : `This task's own required context did not fit any free-tier route's token budget, and splitting it into smaller work packages did not apply or did not help either (see this task's own recorded failure history for specifics) — never an available-model problem.`;
+        ? `Operational: No eligible free model is currently enabled/healthy for capability ${capability} (checked every configured free provider's registry — Groq/Gemini/OpenRouter/Ollama).`
+        : `Operational: This task's own required context did not fit any free-tier route's token budget, and splitting it into smaller work packages did not apply or did not help either (see this task's own recorded failure history for specifics) — never an available-model problem.`;
       // Real decision-time trace (2026-12-02, "model routing root cause"
       // assignment) — captured in this SAME transaction, not an
       // after-the-fact snapshot read later. Every prior "no eligible
@@ -1819,7 +1823,7 @@ export async function executeTask(
         estimatedInputTokens: freeContext?.ok ? freeContext.telemetry.estimatedInputTokens : undefined,
         shrinkInput: freeContext?.ok
           ? async (ceilingTokens) => {
-              const shrunk = await optimizeContextForPaidCall({ db, role, task, context, capability: capabilityForRole(role.id), routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: ceilingTokens, requestOverheadTokens: freeSchemaInputTokens });
+              const shrunk = await optimizeContextForPaidCall({ db, role, task, context, capability: capabilityForRole(role.id), routingMode: "FREE_MULTI_MODEL", inputTokenCeiling: ceilingTokens, requestOverheadTokens: freeSchemaInputTokens, reasoningReserveTokens: freeReasoningReserve });
               if (!shrunk.ok) return null;
               return {
                 estimatedInputTokens: shrunk.telemetry.estimatedInputTokens,
