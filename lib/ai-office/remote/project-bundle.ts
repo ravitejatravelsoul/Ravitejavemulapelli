@@ -28,10 +28,9 @@ import type { DatabaseSync } from "node:sqlite";
  *     routing only — Remote Mode never has local models available (see
  *     execution-mode.ts's docblock and the "Ollama remains LOCAL ONLY"
  *     requirement), so these are structurally never populated remotely.
- *   - escalations, escalation_response_attempts, owner_notification_policy:
- *     the Twilio phone/SMS escalation feature — out of scope for this
- *     phase of Remote Mode; a real, disclosed gap, not an oversight. A
- *     project that never triggers a human escalation is unaffected.
+ *   - escalation_response_attempts, owner_notification_policy: global
+ *     phone escalation state without a project foreign key. Project-scoped
+ *     escalations themselves are persisted in the bundle.
  *   - audit_log: a global (non-project-scoped) log with no projectId
  *     column at all; not required for task resumability, so not
  *     round-tripped through a project bundle for V1.
@@ -56,6 +55,10 @@ export const PROJECT_SCOPED_TABLES = [
   "office_incidents",
   "semantic_repair_plans",
   "model_routing_decisions",
+  "acceptance_criteria",
+  "budget_reservations",
+  "escalations",
+  "office_conversations",
 ] as const;
 
 export type ProjectScopedTable = (typeof PROJECT_SCOPED_TABLES)[number];
