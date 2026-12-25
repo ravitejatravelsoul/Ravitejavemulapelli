@@ -274,3 +274,19 @@ Validation before runtime advancement: full local AI Office suite 1,274 passed,
 zero failed, 27 Docker-dependent local skips; TypeScript and changed-file ESLint
 passed. Exact Linux/Docker validation and real project acceptance are recorded
 separately; local skips are not claimed as Docker passes.
+
+
+Exact engine afd6878 validation completed: Linux/Docker 201 passed, zero failed
+and zero skipped (run 51797155301). Worker and recovery were pinned through
+runtime commit 5092f3c. B/G received one audited owner QA retry, preserving
+lifetime attempt counts (8) and starting the supported bounded retry baseline
+at 8. D resumed normally with guidance to preserve working code and validate
+authentication through real supported setup. No state was forced DONE.
+
+A fresh production dependency audit identified GHSA-wp8c-jm64-5g84 in parse5.
+The targeted lockfile update advances hast-util-from-html 2.0.3 to 2.1.0,
+parse5 7.3.0 to patched 8.1.1, and its entities dependency to 9.0.0. No other
+packages or app code are changed; unrelated optional lockfile churn is excluded.
+The patched lock audit reports zero production vulnerabilities. This dependency
+change requires its own exact validation before a subsequent runtime pin.
+Advisory: https://github.com/advisories/GHSA-wp8c-jm64-5g84 .
