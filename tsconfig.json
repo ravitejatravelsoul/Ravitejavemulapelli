@@ -51,7 +51,9 @@
     ".next-e2e-conversation/types/**/*.ts",
     ".next-e2e-conversation/dev/types/**/*.ts",
     ".next-e2e-gemini-live/types/**/*.ts",
-    ".next-e2e-gemini-live/dev/types/**/*.ts"
+    ".next-e2e-gemini-live/dev/types/**/*.ts",
+    ".next-e2e-immersive/types/**/*.ts",
+    ".next-e2e-immersive/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

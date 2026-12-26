@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 import WorldExperience from "../world-prototype/world-experience";
 import { HeadquartersScene } from "./headquarters-scene";
 import { HeadquartersPanel } from "./headquarters-panel";
+import { ImmersiveConversationHud } from "../assistant/immersive-conversation-hud";
 import { useHeadquartersExperience } from "./use-headquarters-experience";
 import styles from "./headquarters-panel.module.css";
 import { useWorldState } from "./use-world-state";
@@ -225,6 +226,35 @@ export default function HeadquartersWorld() {
             asOf={refreshedAt}
           />
         ),
+        // The orchestrator keeps the existing dashboard popup — it's the
+        // "Assign New Project" command-and-control surface (confirmation
+        // gate, duplicate-safety, project selection), not a face-to-face
+        // chat. Every other real roster role gets the immersive HUD. The
+        // propose_project_from_discussion tool is available to every
+        // talkable role's Live session, so "talk to an agent and raise a
+        // real proposal" is still fully reachable without the orchestrator.
+        canConverse: (id) => id !== "orchestrator" && state.agents.some((a) => a.roleId === id),
+        conversationOverlay: (id, close) => {
+          const agent = state.agents.find((a) => a.roleId === id);
+          if (!agent) return null;
+          // Keyed by role id alone (matching HeadquartersPanel's own
+          // key={id} just above) — NOT by the active project id. Confirming
+          // a proposal switches the active project via onProject below,
+          // which would otherwise change this key and remount the HUD mid-
+          // commit, tearing down the just-opened "project created" card and
+          // the live voice session in the same tick it was meant to show.
+          return (
+            <ImmersiveConversationHud
+              key={id}
+              roleId={id}
+              agentName={agent.name}
+              projectId={state.project?.id ?? null}
+              speech={speech}
+              onProject={(projectId) => { selectProject(projectId); refresh(); }}
+              close={close}
+            />
+          );
+        },
         destinations: DESTINATIONS,
         status:
           (state.project?.title ?? "No project selected") +

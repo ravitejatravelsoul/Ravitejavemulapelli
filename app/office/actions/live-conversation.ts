@@ -9,7 +9,7 @@ import { getRoleSpecialization } from "@/lib/ai-office/agents/role-specializatio
 import { getAgentRole } from "@/lib/ai-office/domain/agent-roles";
 import { getProject } from "@/lib/ai-office/domain/projects";
 import { contextualEvidence, buildCreateProjectSummary } from "@/lib/ai-office/conversation/orchestrator";
-import { conversation, propose, saveMessages } from "@/lib/ai-office/conversation/memory";
+import { conversation, propose, saveMessages, recentHistorySummary } from "@/lib/ai-office/conversation/memory";
 import { sealMemory, restoreMemory } from "@/lib/ai-office/conversation/remote-memory";
 import { recordEvent } from "@/lib/ai-office/domain/events";
 import { safeWorldText } from "@/lib/ai-office/headquarters/world-state";
@@ -64,6 +64,7 @@ export async function mintLiveSessionAction(raw: unknown): Promise<MintedLiveSes
       specialization: getRoleSpecialization(parsed.data.roleId),
       projectTitle: project?.title ?? null,
       evidenceSummary: safeWorldText(JSON.stringify(evidence), 3500),
+      recentHistory: safeWorldText(recentHistorySummary(JSON.parse(row.messages)), 2500),
     });
     const minted = await mintGeminiLiveToken({
       apiKey: config.apiKey,

@@ -94,5 +94,12 @@ export function useOfficeSpeech() {
     intentional.current = role;
     controller.current?.stop();
   }, []);
-  return { enabled, view, speaking, toggle, speak, stop, leave, focus };
+  // Lets a real-time voice session (Gemini Live) drive the SAME "speaking"
+  // ref the ambient browser-TTS narrator uses, so the already-built
+  // character speaking animation (headquarters-scene.tsx) reacts to real
+  // Live audio too — mutation stays inside this hook, which owns the ref.
+  const setLiveSpeaker = useCallback((role: string | null) => {
+    speaking.current = role;
+  }, []);
+  return { enabled, view, speaking, toggle, speak, stop, leave, focus, setLiveSpeaker };
 }

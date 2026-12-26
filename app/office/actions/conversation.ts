@@ -7,7 +7,7 @@ import { getOfficeDb } from "@/lib/ai-office/office-db";
 import { getOwner } from "@/lib/ai-office/domain/users";
 import { isRemoteExecutionMode } from "@/lib/ai-office/remote/execution-mode";
 import { converse, authorizeConversation } from "@/lib/ai-office/conversation/orchestrator";
-import { conversation, consume } from "@/lib/ai-office/conversation/memory";
+import { conversation, consume, boundedHistory } from "@/lib/ai-office/conversation/memory";
 import { createProjectAction, pauseProjectAction, resumeProjectAction } from "./projects";
 import { approveApprovalAction, rejectApprovalAction } from "./approvals";
 import { sealMemory, restoreMemory } from "@/lib/ai-office/conversation/remote-memory";
@@ -52,6 +52,21 @@ export async function context(roleId:string,projectId:string|null) {
   const scope={ownerId:mode==="local"?owner!.id:session.userId,sessionId:createHash("sha256").update(cookie).digest("hex"),roleId,projectId};
   authorizeConversation(db,scope,mode);
   return {db,scope,mode} as const;
+}
+const historySchema=z.object({roleId:z.string().max(80),projectId:z.string().uuid().nullable()});
+/** Hydrates the UI with whatever durable history already exists for this
+ * owner/agent/project (memory.ts's conversation() now resumes it instead of
+ * starting blank) — without this, the fix was invisible: the backend
+ * remembered, but a reopened panel/HUD still rendered an empty transcript. */
+export async function conversationHistoryAction(raw:unknown):Promise<{conversationId:string;turns:Array<{role:"user"|"assistant";text:string}>} | {error:string}> {
+  const parsed=historySchema.safeParse(raw);
+  if(!parsed.success) return {error:"Invalid request."};
+  try {
+    const {db,scope,mode}=await context(parsed.data.roleId,parsed.data.projectId);
+    if(mode==="remote") return {conversationId:"",turns:[]};
+    const row=conversation(db,scope);
+    return {conversationId:row.id,turns:boundedHistory(JSON.parse(row.messages))};
+  } catch {return {error:"History unavailable."};}
 }
 export async function sendConversationAction(raw:unknown) {
   const parsed=requestSchema.safeParse(raw);

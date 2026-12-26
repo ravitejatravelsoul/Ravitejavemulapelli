@@ -25,6 +25,7 @@ const eslintConfig = defineConfig([
     ".next-e2e-conversation/**",
     ".next-e2e-assign/**",
     ".next-e2e-gemini-live/**",
+    ".next-e2e-immersive/**",
     ".data/**", // Local databases, generated workspaces and private pilot evidence.
   ]),
 ]);

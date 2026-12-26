@@ -397,23 +397,33 @@ test(
         0,
         "crossing back does not repeat the same greeting",
       );
+      // Pressing E on a talkable agent (any real roster role except the
+      // orchestrator — see canConverse() in headquarters-world.tsx) now
+      // starts the immersive face-to-face conversation HUD directly; it
+      // never opens the old dashboard popup for that agent.
       await page.keyboard.press("KeyE");
-      assert.match(
-        await page.getByTestId("agent-briefing").innerText(),
-        /testing/i,
-      );
-      await page
-        .getByRole("button", { name: "Speak Briefing", exact: true })
-        .click();
+      const hud = page.getByTestId("immersive-conversation-hud");
+      await hud.waitFor({ timeout: 5000 });
+      assert.equal(await hud.getAttribute("data-role"), "qa-agent");
       assert.equal(
-        await page.getByTestId("agent-briefing").innerText(),
-        await page.evaluate(() =>
-          (
-            window as unknown as { __officeSpeechAudit: { calls: string[] } }
-          ).__officeSpeechAudit.calls.at(-1),
-        ),
+        await page.getByRole("dialog").count(),
+        0,
+        "a talkable agent opens the immersive HUD, never the popup dialog",
       );
-      await page.getByRole("button", { name: "Close & resume" }).click();
+      assert.equal(await page.getByTestId("agent-briefing").count(), 0);
+      await page.keyboard.press("KeyT");
+      await page.getByTestId("immersive-transcript").waitFor({ timeout: 5000 });
+      await page.keyboard.press("KeyT");
+      assert.equal(
+        await page.getByTestId("immersive-transcript").count(),
+        0,
+        "T toggles the transcript closed again without ending the conversation",
+      );
+      // End via the on-screen control (mirrors the dashboard's old "Close &
+      // resume" — reacquires pointer lock so the walk below can continue).
+      await page.getByTestId("immersive-end").click();
+      await hud.waitFor({ state: "detached", timeout: 5000 });
+      await page.locator("[data-locked=true]").waitFor({ timeout: 10000 });
       assert.equal(
         await page.getByTestId("office-voice").getAttribute("data-status"),
         "idle",

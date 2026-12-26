@@ -4,7 +4,9 @@ import { createTestDb } from "../../db/test-helpers.ts";
 import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea } from "../../domain/projects.ts";
 import { buildCreateProjectSummary } from "../orchestrator.ts";
-import { conversation, propose, consume, saveMessages } from "../memory.ts";
+import { conversation, propose, consume, saveMessages, recentHistorySummary } from "../memory.ts";
+import { buildLiveSystemInstruction } from "../live/system-instruction.ts";
+import { getRoleSpecialization } from "../../agents/role-specializations.ts";
 process.env.OFFICE_OWNER_EMAIL="live-bridge@example.test";
 process.env.OFFICE_OWNER_PASSWORD_HASH="synthetic";
 
@@ -59,5 +61,42 @@ test("a live session's non-alternating transcript (interruption can produce two 
     assert.equal(saved[2].text, "Let me finish: two tasks remain.");
     saveMessages(t.db, row, Array.from({ length: 50 }, (_, i) => ({ role: i % 2 === 0 ? "user" as const : "assistant" as const, text: `turn ${i}` })));
     assert.ok(JSON.parse(conversation(t.db, t.scope, row.id).messages).length <= 12, "boundedHistory still caps a long live session the same as a long text one");
+  } finally { t.close(); }
+});
+
+test("a reconnected or reopened live session resumes the SAME conversation row — mintLiveSessionAction's actual call shape (no explicit conversationId) must not start blank", () => {
+  const t = fixture();
+  try {
+    const first = conversation(t.db, t.scope);
+    saveMessages(t.db, first, [{ role: "user", text: "Remember the secret word: pineapple." }, { role: "assistant", text: "Got it — pineapple." }]);
+    // Mirrors mintLiveSessionAction: the browser hook's conversationId ref is
+    // undefined on every fresh mount/reconnect, so this call — with no id —
+    // is exactly what a reopened popup or a brand-new browser tab sends.
+    const resumed = conversation(t.db, t.scope);
+    assert.equal(resumed.id, first.id);
+    assert.match(JSON.parse(resumed.messages).map((m: { text: string }) => m.text).join(" "), /pineapple/);
+    // A logout/login issues a new session cookie — a different sessionId — which must still resume the same row.
+    const afterRelogin = conversation(t.db, { ...t.scope, sessionId: "a-brand-new-login" });
+    assert.equal(afterRelogin.id, first.id);
+  } finally { t.close(); }
+});
+
+test("the Live system instruction actually carries recent conversation history — the real fix for agents not remembering, since session resumption alone is lost on every remount", () => {
+  const t = fixture();
+  try {
+    const row = conversation(t.db, t.scope);
+    saveMessages(t.db, row, [{ role: "user", text: "Let's call this project Orbit." }, { role: "assistant", text: "Got it, Orbit it is." }]);
+    const history = recentHistorySummary(JSON.parse(conversation(t.db, t.scope, row.id).messages));
+    assert.match(history, /Orbit/);
+    const instruction = buildLiveSystemInstruction({
+      roleId: "orchestrator",
+      roleName: "Orchestrator",
+      specialization: getRoleSpecialization("orchestrator"),
+      projectTitle: t.project.title,
+      evidenceSummary: "none",
+      recentHistory: history,
+    });
+    assert.match(instruction, /Orbit/);
+    assert.match(instruction, /continue naturally/);
   } finally { t.close(); }
 });

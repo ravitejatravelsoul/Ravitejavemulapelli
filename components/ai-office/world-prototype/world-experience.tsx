@@ -39,6 +39,13 @@ export type HeadquartersBridge = {
   actors: Record<string, { name: string; position: () => Vec3 }>;
   scene: ReactNode;
   panel: (id: string, close: () => void) => ReactNode;
+  /** True for a roleId the owner can have a face-to-face voice/text
+   * conversation with (the real agent roster) — never a terminal:* dashboard
+   * destination or office-engineer, which keep the existing panel(). */
+  canConverse?: (id: string) => boolean;
+  /** Rendered INSTEAD OF panel() when canConverse(id) is true — pressing E
+   * starts the conversation immediately, no popup, no extra Start button. */
+  conversationOverlay?: (id: string, close: () => void) => ReactNode;
   status: string;
   notice: string;
   destinations: { id: string; label: string }[];
@@ -385,6 +392,7 @@ export default function WorldExperience({
     near: null,
   });
   const onReady = useCallback(() => setReady(true), []),
+    // eslint-disable-next-line react-hooks/preserve-manual-memoization -- setInfo is a stable React state setter; the compiler bails out here only because setInfo is now also called from the panel/conversationOverlay close closures below, which is harmless (identity never changes).
     onInteract = useCallback((id: BotId) => setInfo(id), []);
   useEffect(() => {
     const locked = () => setLocked(!!document.pointerLockElement),
@@ -453,12 +461,20 @@ export default function WorldExperience({
   }
   // The render callback forwards close to an event handler; it never invokes it.
   /* eslint-disable react-hooks/refs */
+  const talkable = !!(info && headquarters?.canConverse?.(info));
   const operationalPanel =
-    info && headquarters
+    info && headquarters && !talkable
       ? headquarters.panel(info, () => {
           setInfo(null);
           void enter();
         })
+      : null;
+  const conversationOverlay =
+    info && headquarters && talkable
+      ? (headquarters.conversationOverlay?.(info, () => {
+          setInfo(null);
+          void enter();
+        }) ?? null)
       : null;
   /* eslint-enable react-hooks/refs */
   const runtime: Runtime = {
@@ -671,7 +687,12 @@ export default function WorldExperience({
                   ? headquarters?.greeting
                   : ""}{" "}
               </span>
-              <kbd>E</kbd> {headquarters ? "Talk to / inspect" : "Meet"}{" "}
+              <kbd>E</kbd>{" "}
+              {headquarters
+                ? headquarters.canConverse?.(telemetry.near)
+                  ? "Talk to"
+                  : "Inspect"
+                : "Meet"}{" "}
               {headquarters?.actors[telemetry.near]?.name ??
                 BOTS[telemetry.near]?.name}
             </div>
@@ -680,6 +701,7 @@ export default function WorldExperience({
       )}
       {entered && !info && headquarters?.hud}
       {operationalPanel}
+      {conversationOverlay}
       {info && !headquarters && (
         <section
           className={styles.info}

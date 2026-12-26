@@ -10,9 +10,24 @@ export function conversation(db: DatabaseSync, scope: ConversationScope, id?: st
   db.prepare("DELETE FROM office_conversations WHERE updatedAt < ?").run(Date.now() - MAX_AGE);
   if (id) {
     const row = db.prepare("SELECT * FROM office_conversations WHERE id=?").get(id) as unknown as ConversationRow | undefined;
-    if (!row || row.ownerId !== scope.ownerId || row.sessionId !== scope.sessionId || row.projectId !== scope.projectId || row.roleId !== scope.roleId) throw new Error("Conversation unavailable for this context.");
+    // sessionId is intentionally NOT part of this check (see the lookup
+    // below) — requiring it would make every conversation disappear on
+    // logout/login, which the owner explicitly needs to survive.
+    if (!row || row.ownerId !== scope.ownerId || row.projectId !== scope.projectId || row.roleId !== scope.roleId) throw new Error("Conversation unavailable for this context.");
     return row;
   }
+  // Resume the most recently active conversation for this owner/agent/project
+  // instead of always starting a blank one. Without this, every fresh popup
+  // open, panel remount, voice session, page refresh or re-login started a
+  // brand-new row with empty history — the real cause of agents "not
+  // reliably remembering previous discussions". sessionId is deliberately
+  // excluded from this lookup for the same reason as above; ownerId+roleId+
+  // projectId already fully scopes it (single-owner system) and keeps
+  // separate projects/agents properly isolated from each other.
+  const existing = db.prepare(
+    "SELECT * FROM office_conversations WHERE ownerId=? AND roleId=? AND projectId IS ? ORDER BY updatedAt DESC LIMIT 1",
+  ).get(scope.ownerId, scope.roleId, scope.projectId) as unknown as ConversationRow | undefined;
+  if (existing) return existing;
   const row = { ...scope, id: randomUUID(), messages: "[]", pending: null, updatedAt: Date.now() };
   db.prepare("INSERT INTO office_conversations (id,ownerId,sessionId,projectId,roleId,messages,updatedAt) VALUES (?,?,?,?,?,?,?)").run(row.id,row.ownerId,row.sessionId,row.projectId,row.roleId,row.messages,row.updatedAt);
   // Bound retained conversations as well as per-conversation history.
@@ -27,6 +42,18 @@ export function boundedHistory(messages: ConversationMessage[]): ConversationMes
     result.unshift({ role: m.role, text }); chars += text.length;
   }
   return result;
+}
+/** Compact "Owner: … / You: …" rendering of the bounded recent history, for
+ * injection into the Gemini Live system instruction (live/system-instruction.ts).
+ * Deliberately short (last few turns only, hard-capped) — never the full
+ * conversation — per the brief's "do not send entire conversation histories
+ * to Gemini" constraint. */
+export function recentHistorySummary(messages: ConversationMessage[], maxChars = 2500): string {
+  const recent = boundedHistory(messages).slice(-6);
+  if (!recent.length) return "";
+  let text = recent.map(m => `${m.role === "user" ? "Owner" : "You"}: ${m.text.slice(0, 400)}`).join("\n");
+  if (text.length > maxChars) text = text.slice(text.length - maxChars);
+  return text;
 }
 export function saveTurn(db: DatabaseSync, row: ConversationRow, text: string, answer: string) {
   const messages = boundedHistory([...JSON.parse(row.messages), { role: "user", text }, { role: "assistant", text: answer }]);

@@ -126,6 +126,15 @@ export function useGeminiLive(input: { roleId: string; projectId: string | null;
     deliberateClose.current = true;
     if (idleTimer.current) clearTimeout(idleTimer.current);
     if (maxSessionTimer.current) clearTimeout(maxSessionTimer.current);
+    // A conversation can end mid-utterance (owner walks away, Esc, tab
+    // close) before a turnComplete ever arrives — without this, whatever
+    // was said in that last unfinished turn is silently dropped from
+    // durable memory instead of just from the live transcript view.
+    const { user, assistant } = turnBuffer.current;
+    const finalized: LiveTranscriptLine[] = [];
+    if (user.trim()) finalized.push({ role: "user", text: user, final: true });
+    if (assistant.trim()) finalized.push({ role: "assistant", text: assistant, final: true });
+    if (finalized.length) { pendingTranscriptFlush.current.push(...finalized); turnBuffer.current = { user: "", assistant: "" }; }
     flushTranscript();
     if (sessionStartedAt.current) {
       void endLiveSessionAction({ roleId, projectId, conversationId: conversationId.current, durationMs: Date.now() - sessionStartedAt.current });
