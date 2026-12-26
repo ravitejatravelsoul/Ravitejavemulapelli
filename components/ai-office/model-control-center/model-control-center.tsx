@@ -7,6 +7,7 @@ import {
   setProviderEnabledAction,
   setModelEnabledAction,
   benchmarkFreeModelAction,
+  qualifyConversationModelAction,
 } from "@/app/office/actions/model-registry";
 
 /**
@@ -187,6 +188,17 @@ export function ModelRegistryTable({ rows }: { rows: ModelRegistryRowView[] }) {
                         confirmMessage="Run the full benchmark suite against this model? This makes several real (free-tier) API calls."
                       >
                         Benchmark
+                      </ActionButton>
+                    )}
+                    {(
+                      <ActionButton
+                        action={qualifyConversationModelAction.bind(null, row.provider, row.modelId)}
+                        variant="outline"
+                        size="sm"
+                        successMessage="Conversation qualification complete."
+                        confirmMessage="Qualify this model for the “Talk with…” conversation panel? This runs 5 real (free-tier) probe calls, one per conversation capability, and is required before the Office assistant will ever route a conversation to this model."
+                      >
+                        Qualify for Conversation
                       </ActionButton>
                     )}
                   </div>

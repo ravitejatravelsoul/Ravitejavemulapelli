@@ -7,6 +7,8 @@ import { getOfficeDb } from "@/lib/ai-office/office-db";
 import { syncAllFreeModelCatalogs } from "@/lib/ai-office/providers/free/model-catalog-sync";
 import { setProviderEnabled, setModelEnabled } from "@/lib/ai-office/domain/model-registry";
 import { benchmarkFreeProviderModel } from "@/lib/ai-office/benchmark/free-model-benchmark";
+import { qualifyConversationModel } from "@/lib/ai-office/conversation/qualification";
+import type { ConversationCapability } from "@/lib/ai-office/conversation/model";
 import { isRemoteExecutionMode } from "@/lib/ai-office/remote/execution-mode";
 
 /**
@@ -81,4 +83,37 @@ export async function benchmarkFreeModelAction(provider: string, modelId: string
   revalidatePath("/office/local-models");
   if (!result.ok) return { error: result.error };
   return { success: true, score: result.score, qualified: result.qualified };
+}
+
+const CONVERSATION_CAPABILITIES: ConversationCapability[] = ["FAST_CONVERSATION", "REASONING", "CODING", "REVIEW", "SECURITY"];
+
+/**
+ * Owner-triggered probe that makes a model eligible for the "Talk with…"
+ * conversation panel — a separate, narrower gate from `benchmarkFreeModelAction`
+ * (`conversationCandidates()` in lib/ai-office/conversation/model.ts requires a
+ * passing, non-stale row in `conversation_qualifications` per capability before
+ * ever offering a model to a conversation, regardless of its execution-benchmark
+ * `qualified` status). Runs all five capabilities serially against the real
+ * provider — several real (free-tier) API calls — same local-only guard as the
+ * other actions above, for the same ephemeral-Remote-Mode-DB reason.
+ */
+export async function qualifyConversationModelAction(provider: string, modelId: string): Promise<ModelRegistryActionState & { results?: { capability: ConversationCapability; passed: boolean; reason: string }[] }> {
+  const session = await verifySession();
+  if (!session) return { error: "You must be signed in." };
+  const parsed = providerSchema.safeParse(provider);
+  if (!parsed.success) return { error: "Invalid provider." };
+  if (typeof modelId !== "string" || modelId.length === 0) return { error: "Invalid model." };
+  if (isRemoteExecutionMode()) return { error: "Conversation qualification is only available in Local Mode." };
+
+  const db = await getOfficeDb();
+  const results: { capability: ConversationCapability; passed: boolean; reason: string }[] = [];
+  for (const capability of CONVERSATION_CAPABILITIES) {
+    const result = await qualifyConversationModel(db, parsed.data, modelId, capability);
+    results.push({ capability, passed: result.passed, reason: result.reason });
+  }
+  revalidatePath("/office/local-models");
+  const failed = results.filter((r) => !r.passed);
+  return failed.length === results.length
+    ? { error: `Failed all capability checks: ${failed.map((r) => `${r.capability} (${r.reason})`).join("; ")}`, results }
+    : { success: true, results };
 }
