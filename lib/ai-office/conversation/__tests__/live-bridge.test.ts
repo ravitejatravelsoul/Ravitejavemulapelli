@@ -5,6 +5,8 @@ import { getOwner } from "../../domain/users.ts";
 import { createProjectWithIdea } from "../../domain/projects.ts";
 import { buildCreateProjectSummary } from "../orchestrator.ts";
 import { conversation, propose, consume, saveMessages } from "../memory.ts";
+process.env.OFFICE_OWNER_EMAIL="live-bridge@example.test";
+process.env.OFFICE_OWNER_PASSWORD_HASH="synthetic";
 
 /**
  * Exercises the exact composition app/office/actions/live-conversation.ts's
@@ -32,10 +34,14 @@ test("a proposal raised from a live voice tool call uses the identical summary t
     const before = t.db.prepare("SELECT COUNT(*) n FROM projects").get()!.n;
     const p = propose(t.db, row, { kind: "CREATE_PROJECT", title: "Task Tracker", idea, mode: "local" });
     assert.equal(t.db.prepare("SELECT COUNT(*) n FROM projects").get()!.n, before);
-    assert.equal(consume(t.db, row, "forged-token"), null);
-    const action = consume(t.db, row, p.token);
+    // consume() checks the pending column on the row object it's given, so —
+    // exactly like the real confirmConversationAction, which re-reads the
+    // row in a separate request from the one that called propose() — every
+    // consume() call here must re-fetch, never reuse the pre-propose row.
+    assert.equal(consume(t.db, conversation(t.db, t.scope, row.id), "forged-token"), null);
+    const action = consume(t.db, conversation(t.db, t.scope, row.id), p.token);
     assert.equal(action?.kind, "CREATE_PROJECT");
-    assert.equal(consume(t.db, row, p.token), null, "single-use even for a voice-raised proposal");
+    assert.equal(consume(t.db, conversation(t.db, t.scope, row.id), p.token), null, "single-use even for a voice-raised proposal");
   } finally { t.close(); }
 });
 

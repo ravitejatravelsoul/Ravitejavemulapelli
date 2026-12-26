@@ -54,19 +54,20 @@ export async function mintGeminiLiveToken(options: MintLiveTokenOptions): Promis
     uses: 1,
     expireTime,
     newSessionExpireTime,
-    liveConnectConstraints: {
+    bidiGenerateContentSetup: {
       model: `models/${options.model}`,
-      config: {
+      sessionResumption: {},
+      generationConfig: {
         responseModalities: ["AUDIO"],
-        systemInstruction: { parts: [{ text: options.systemInstruction }] },
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: options.voiceName } },
           ...(options.languageCode ? { languageCode: options.languageCode } : {}),
         },
-        outputAudioTranscription: {},
-        inputAudioTranscription: {},
-        ...(options.tools ? { tools: options.tools } : {}),
       },
+      systemInstruction: { parts: [{ text: options.systemInstruction }] },
+      outputAudioTranscription: {},
+      inputAudioTranscription: {},
+      ...(options.tools ? { tools: options.tools } : {}),
     },
   };
 
@@ -75,7 +76,7 @@ export async function mintGeminiLiveToken(options: MintLiveTokenOptions): Promis
   let response: Response;
   try {
     try {
-      response = await fetchImpl(`${baseUrl}/v1alpha/authTokens`, {
+      response = await fetchImpl(`${baseUrl}/v1beta/auth_tokens`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": options.apiKey },
         body: JSON.stringify(body),

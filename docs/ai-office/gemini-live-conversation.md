@@ -32,12 +32,18 @@ other "not configured" free-provider path in this codebase.
 ## How the key never reaches the browser
 
 `lib/ai-office/conversation/live/gemini-live-token.ts` mints a short-lived,
-single-use ephemeral token server-side (`POST /v1alpha/authTokens`), with the
-model, locked system instruction, voice and tool declarations baked into the
-token's `liveConnectConstraints`. The browser receives only that token
+single-use ephemeral token server-side (`POST /v1beta/auth_tokens` — real
+endpoint, confirmed against Google's live servers; the API's own docs mostly
+describe this through the `liveConnectConstraints`-shaped SDK wrapper, but
+the real REST body is `bidiGenerateContentSetup`), with the model, locked
+system instruction, voice, `sessionResumption` and tool declarations baked
+into the token. The browser receives only that token
 (`mintLiveSessionAction` in `app/office/actions/live-conversation.ts`) and
-connects directly to Google's `BidiGenerateContent` WebSocket with it — the
-permanent key is never sent to, or held by, the client.
+connects directly to Google's `BidiGenerateContentConstrained` WebSocket
+(the ephemeral-token-authenticated sibling of `BidiGenerateContent` — using
+plain `BidiGenerateContent` with an ephemeral token closes immediately with
+code 1008 "Permission denied on the service") with it — the permanent key is
+never sent to, or held by, the client.
 
 The system instruction (`lib/ai-office/conversation/live/system-instruction.ts`)
 carries the identical grounding/no-fabrication rules as the text path's
@@ -86,38 +92,86 @@ detection is Gemini's own server-side VAD — no client-side VAD was written.
 Idle disconnect and a hard max-session timer are both enforced client-side
 and mirrored server-side by the ephemeral token's own `newSessionExpireTime`.
 
+Every reconnect (a dropped connection, or a server-initiated `goAway`) mints
+a brand-new ephemeral token, which would otherwise start a brand-new Live
+session with no memory of the conversation so far. `sessionResumptionUpdate.
+newHandle` is captured from every server message and replayed as
+`sessionResumption.handle` in the next connection's own `setup` message —
+confirmed for real (see below) to genuinely restore the live model's actual
+conversational memory, not just this app's own transcript, across a fresh
+token and a fresh socket.
+
 ## What is, and is not, verified
 
-`GEMINI_API_KEY` / the three `AI_OFFICE_GEMINI_LIVE_*` variables are **not
-set** in this environment, so:
+The owner has configured a real `GEMINI_API_KEY` and
+`AI_OFFICE_GEMINI_LIVE_MODEL` in this environment, so this feature has been
+exercised against Google's real servers, not just mocked:
 
-- Verified for real: eligibility gating (`gemini-live-config.test.ts`), the
-  ephemeral-token request shape and error handling against a mocked `fetch`
-  (`gemini-live-token.test.ts`), the locked system instruction and tool
-  contract (`system-instruction.test.ts`), per-role voice assignment, the
-  propose/confirm bridge and non-alternating transcript persistence at the
-  lib level (`live-bridge.test.ts`), and — in the browser, via Playwright —
-  that the panel fails closed to the existing, fully-working text/hands-free
-  flow with a clearly labeled note, with zero console errors and zero
-  regressions to any existing conversation behavior.
-- **Not verified**: an actual Gemini Live WebSocket connection, real audio
-  in/out, interruption against a real model turn, bilingual English/Telugu
-  behavior, or a real `propose_project_from_discussion` tool call from a
-  live model. The wire-message shapes in `use-gemini-live.ts`
-  (`realtimeInput.audio`, `serverContent.{modelTurn,interrupted,turnComplete,
-  inputTranscription,outputTranscription}`, `toolCall`/`toolResponse`,
-  `goAway`) follow the documented Gemini Live protocol but have not been
-  exercised against Google's real servers. The most likely source of a real
-  bug once a key is configured is a mismatch in these message field names —
-  check that first.
+- **Verified for real, directly against Google's production endpoints**
+  (ephemeral token minting, a real `BidiGenerateContentConstrained`
+  WebSocket session, real audio in both directions): the full setup →
+  `realtimeInput.audio` → `serverContent.modelTurn`/`outputTranscription`
+  round trip; a real `propose_project_from_discussion` tool call from the
+  live model with real, sensible `{title, idea}` args, and a real
+  `toolResponse` sent back without the connection erroring; all 12
+  configured voice names actually accepted by the real token-minting
+  endpoint; and session resumption — a second session, on a fresh ephemeral
+  token and a fresh WebSocket, correctly recalled a fact told to the first
+  session before it closed.
+- **Verified for real, through the actual AI Office browser UI** (not a raw
+  script): `lib/ai-office/e2e/gemini-live.e2e.ts` logs in, opens a
+  conversation panel, confirms the real **Start Live Voice** control appears
+  (not the "not configured" fallback), clicks it, drives a real mic (via
+  Chromium's fake-device flags) through the real `AudioWorklet` pipeline,
+  waits for a real `LISTENING`/`SPEAKING` status from the real connection,
+  exercises mute/unmute, ends the session cleanly, and confirms the mic is
+  released afterward and zero console errors occurred throughout. This test
+  skips itself (rather than failing) in any environment without a real key
+  configured — it is not a substitute for the owner's own human-quality
+  listening/speaking test, only for the plumbing between the browser and
+  Google's real API.
+- **Not verified, and inherently cannot be in an automated/headless
+  environment**: whether the agent's spoken voice and conversational quality
+  actually sound good, genuine human barge-in (a synthetic non-speech audio
+  burst sent mid-turn was accepted by the server with no protocol error, but
+  did not trigger real VAD-detected `serverContent.interrupted` — that
+  needs an actual human voice to confirm), and real bilingual English/Telugu
+  behavior (needs an actual bilingual speaker). The owner should do at least
+  one real spoken conversation, including talking over the agent
+  mid-response, before fully trusting this in daily use.
+- Everything at the lib level — eligibility gating, the token request
+  shape/error handling against a mocked `fetch`, the system-instruction/tool
+  contract, per-role voice assignment, the propose/confirm bridge and
+  non-alternating transcript persistence — is also covered by ordinary unit
+  tests (`gemini-live-config.test.ts`, `gemini-live-token.test.ts`,
+  `system-instruction.test.ts`, `live-bridge.test.ts`), all passing.
+
+Corrections made while verifying this for real (the implementation
+originally guessed at the documented API from training knowledge, and three
+of those guesses were wrong): the token-minting endpoint is `/v1beta/
+auth_tokens` (snake_case), not `/v1alpha/authTokens`; the request body's
+locked-config field is `bidiGenerateContentSetup` with `speechConfig` nested
+under `generationConfig`, not a `liveConnectConstraints.config` wrapper; and
+an ephemeral token connects via `BidiGenerateContentConstrained`, not plain
+`BidiGenerateContent`. The `serverContent`/`realtimeInput`/`toolCall`
+message field names used elsewhere in `use-gemini-live.ts` were correct on
+the first real connection attempt.
 
 ## Owner setup (do this locally, never paste the key into chat)
+
+Already done in this environment — `GEMINI_API_KEY` and
+`AI_OFFICE_GEMINI_LIVE_MODEL` are set in `.env.local` and have been verified
+against Google's real servers as described above. For reference, or to
+reconfigure with a different model later:
 
 1. Get a Gemini API key (free tier) at <https://aistudio.google.com/apikey>
    if `GEMINI_API_KEY` isn't already set.
 2. In Google AI Studio, confirm the account's Live usage is on the free
    tier, then pick a current free-tier-eligible Live audio model id from
-   <https://ai.google.dev/gemini-api/docs/models>.
+   <https://ai.google.dev/gemini-api/docs/models> (at the time this was
+   verified, `gemini-live-1` and `gemini-4-live` were both current,
+   free-tier-eligible, `BidiGenerateContent`-compatible options — check the
+   docs again before switching, since availability changes over time).
 3. Add to `.env.local`:
    ```
    AI_OFFICE_GEMINI_LIVE_FREE_TIER_CONFIRMED=true
@@ -125,6 +179,6 @@ set** in this environment, so:
    ```
 4. Restart the dev server, open any agent's conversation panel, and confirm
    **Start Live Voice** appears in place of the "not configured" note.
-5. Have a real conversation, then re-run `lib/ai-office/e2e/conversation.e2e.ts`
-   locally with these variables set to extend coverage to the real connection
-   before this is ever deployed — it is not covered by that test today.
+5. Have at least one real spoken conversation yourself, including talking
+   over the agent mid-response, to confirm voice quality and real barge-in —
+   the automated tests cover the plumbing, not how it sounds or feels.

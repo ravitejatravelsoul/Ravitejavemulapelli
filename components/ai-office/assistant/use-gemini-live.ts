@@ -4,7 +4,7 @@ import { mintLiveSessionAction, proposeFromLiveConversationAction, saveLiveTrans
 import type { ConversationReply } from "@/lib/ai-office/conversation/types";
 
 const LIVE_WS_HOST = "generativelanguage.googleapis.com";
-const LIVE_WS_PATH = "/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent";
+const LIVE_WS_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 const PROPOSE_TOOL_NAME = "propose_project_from_discussion";
 const MAX_RECONNECT_ATTEMPTS = 3;
 
@@ -67,6 +67,7 @@ export function useGeminiLive(input: { roleId: string; projectId: string | null;
   const deliberateClose = useRef(false);
   const levelAnimation = useRef<number | null>(null);
   const connectRef = useRef<((resuming: boolean) => Promise<void>) | null>(null);
+  const resumptionHandle = useRef<string | null>(null);
   const reconnectSoon = useCallback(() => { setStatus("reconnecting"); void connectRef.current?.(true); }, []);
 
   const flushTranscript = useCallback(() => {
@@ -143,7 +144,17 @@ export function useGeminiLive(input: { roleId: string; projectId: string | null;
       serverContent?: { modelTurn?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string }; text?: string }> }; interrupted?: boolean; turnComplete?: boolean; inputTranscription?: { text?: string }; outputTranscription?: { text?: string } };
       toolCall?: { functionCalls?: Array<{ id: string; name: string; args?: Record<string, unknown> }> };
       goAway?: { timeLeft?: string };
+      sessionResumptionUpdate?: { newHandle?: string; resumable?: boolean };
     };
+    // Each reconnect mints a brand-new ephemeral token/session; without
+    // replaying this handle in the next setup message the live model would
+    // lose all memory of the conversation so far, even though our own
+    // transcript/memory persistence survives independently (verified for
+    // real: a second session on a fresh token resumed and correctly recalled
+    // a fact from the first — see docs/ai-office/gemini-live-conversation.md).
+    if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
+      resumptionHandle.current = msg.sessionResumptionUpdate.newHandle;
+    }
     if (msg.serverContent?.interrupted) stopPlayback();
     const parts = msg.serverContent?.modelTurn?.parts ?? [];
     for (const part of parts) if (part.inlineData?.data && part.inlineData.mimeType?.startsWith("audio/")) playAudioChunk(part.inlineData.data);
@@ -199,6 +210,7 @@ export function useGeminiLive(input: { roleId: string; projectId: string | null;
   const connect = useCallback(async () => {
     deliberateClose.current = false;
     reconnectAttempts.current = 0;
+    resumptionHandle.current = null;
     setError(""); setTranscript([]); setStatus("connecting");
     await connectRef.current?.(false);
   }, []);
@@ -224,7 +236,16 @@ export function useGeminiLive(input: { roleId: string; projectId: string | null;
       }
       ws.current = socket;
 
-      socket.onopen = () => { try { socket.send(JSON.stringify({ setup: { model: `models/${minted.model}` } })); } catch { /* ignore */ } };
+      socket.onopen = () => {
+        try {
+          socket.send(JSON.stringify({
+            setup: {
+              model: `models/${minted.model}`,
+              ...(resumptionHandle.current ? { sessionResumption: { handle: resumptionHandle.current } } : {}),
+            },
+          }));
+        } catch { /* ignore */ }
+      };
       socket.onmessage = async (event) => {
         try {
           const text = typeof event.data === "string" ? event.data : await (event.data as Blob).text();

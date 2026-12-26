@@ -14,12 +14,17 @@ test("mints with the key only in a header, never a URL, and locks model/voice/to
   const result = await mintGeminiLiveToken({ ...baseOptions, tools: [{ functionDeclarations: [{ name: "do_thing", description: "d", parameters: {} }] }], fetchImpl });
   assert.equal(result.token, "auth_tokens/abc123");
   assert.ok(!seenUrl.includes(baseOptions.apiKey));
+  // Real endpoint confirmed against Google's live servers: POST
+  // /v1beta/auth_tokens (snake_case) with a bidiGenerateContentSetup body —
+  // NOT /v1alpha/authTokens with liveConnectConstraints, which 404s for real.
+  assert.ok(seenUrl.endsWith("/v1beta/auth_tokens"), `expected .../v1beta/auth_tokens, got ${seenUrl}`);
   assert.equal((seenHeaders as Record<string, string>)["x-goog-api-key"], baseOptions.apiKey);
   const body = JSON.parse(seenBody!);
-  assert.equal(body.liveConnectConstraints.model, "models/gemini-live-test-model");
-  assert.equal(body.liveConnectConstraints.config.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Aoede");
-  assert.equal(body.liveConnectConstraints.config.systemInstruction.parts[0].text, "Be helpful.");
-  assert.equal(body.liveConnectConstraints.config.tools[0].functionDeclarations[0].name, "do_thing");
+  assert.equal(body.bidiGenerateContentSetup.model, "models/gemini-live-test-model");
+  assert.deepEqual(body.bidiGenerateContentSetup.sessionResumption, {});
+  assert.equal(body.bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Aoede");
+  assert.equal(body.bidiGenerateContentSetup.systemInstruction.parts[0].text, "Be helpful.");
+  assert.equal(body.bidiGenerateContentSetup.tools[0].functionDeclarations[0].name, "do_thing");
   assert.equal(body.uses, 1);
   assert.ok(result.sessionExpiresAt > Date.now());
 });
