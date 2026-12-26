@@ -39,6 +39,24 @@ export async function contextualEvidence(db: DatabaseSync, scope: ConversationSc
   };
 }
 
+/** Shared by the text CREATE_PROJECT intent branch below and the Gemini Live
+ * voice proposal bridge (app/office/actions/live-conversation.ts) — a voice
+ * session must raise the exact same preview an owner would see from typing,
+ * never a looser or voice-only summary. */
+export function buildCreateProjectSummary(db:DatabaseSync, idea:string, mode:"local"|"remote") {
+  const expectedRoles=selectRoles(idea).roles.map(roleId=>getAgentRole(db,roleId)?.name??roleId);
+  return [
+    `Goal: ${idea}`,
+    `Execution mode: ${mode==="remote"?"Remote — GitHub Actions runs it in the background; you can close the browser.":"Local — the background runner on this machine executes it."}`,
+    `Routing mode: FREE_MULTI_MODEL — each task routes to a currently qualified, healthy free model.`,
+    expectedRoles.length?`Expected workflow: ${expectedRoles.join(" → ")}.`:"",
+    `Policy: free models only. Claude and paid fallback are disabled.`,
+    // " · ", never "\n" — safeWorldText() below strips control characters
+    // (including newlines) from every reply, so a literal newline
+    // separator would silently collapse into a single space anyway.
+  ].filter(Boolean).join(" · ");
+}
+
 export async function converse(db:DatabaseSync, scope:ConversationScope, input:{text:string;conversationId?:string;mode:"local"|"remote"}, options:{fetchImpl?:typeof fetch}={}):Promise<ConversationReply> {
   authorizeConversation(db,scope,input.mode);
   if(!input.text.trim() || input.text.length>4000) throw new Error("Use between 1 and 4000 characters.");
@@ -62,18 +80,7 @@ export async function converse(db:DatabaseSync, scope:ConversationScope, input:{
       // Read-only, deterministic and zero-cost — the same classifier planProject()
       // itself uses, so "expected workflow" in the confirmation is a real
       // preview of what will actually be planned, never a guess.
-      const expectedRoles=selectRoles(idea).roles.map(roleId=>getAgentRole(db,roleId)?.name??roleId);
-      const summary=[
-        `Goal: ${idea}`,
-        `Execution mode: ${input.mode==="remote"?"Remote — GitHub Actions runs it in the background; you can close the browser.":"Local — the background runner on this machine executes it."}`,
-        `Routing mode: FREE_MULTI_MODEL — each task routes to a currently qualified, healthy free model.`,
-        expectedRoles.length?`Expected workflow: ${expectedRoles.join(" → ")}.`:"",
-        `Policy: free models only. Claude and paid fallback are disabled.`,
-      // " · ", never "\n" — safeWorldText() below strips control characters
-      // (including newlines) from every reply, so a literal newline
-      // separator would silently collapse into a single space anyway.
-      ].filter(Boolean).join(" · ");
-      pending({kind:"CREATE_PROJECT",title:idea.slice(0,80),idea,mode:input.mode},summary);
+      pending({kind:"CREATE_PROJECT",title:idea.slice(0,80),idea,mode:input.mode},buildCreateProjectSummary(db,idea,input.mode));
     }
   } else if(intent==="PROJECT_CONTROL") {
     if(!project) reply.message="Select the project you want to control.";

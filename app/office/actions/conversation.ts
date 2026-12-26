@@ -40,7 +40,7 @@ export async function conversationOptionsAction() {
   const state=getAIHeadquartersWorldState(db);
   return {projects:state.projects,agents:state.agents.map(a=>({id:a.roleId,name:a.name}))};
 }
-async function context(roleId:string,projectId:string|null) {
+export async function context(roleId:string,projectId:string|null) {
   const session=await verifySession();
   if(!session) throw new Error("You must be signed in.");
   const mode=isRemoteExecutionMode()?"remote":"local";

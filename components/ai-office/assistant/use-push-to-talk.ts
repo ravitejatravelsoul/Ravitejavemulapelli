@@ -5,9 +5,10 @@ function recognitionConstructor() {
   const w=window as unknown as {SpeechRecognition?:new()=>Recognition;webkitSpeechRecognition?:new()=>Recognition};
   return w.SpeechRecognition??w.webkitSpeechRecognition;
 }
-export function usePushToTalk(onTranscript:(text:string)=>void, cancelSpeech:()=>void) {
+export function usePushToTalk(onTranscript:(text:string)=>void, cancelSpeech:()=>void, onError?:()=>void) {
   const active=useRef<Recognition|null>(null), transcript=useRef("");
   const callback=useRef(onTranscript);useEffect(()=>{callback.current=onTranscript;},[onTranscript]);
+  const errorCallback=useRef(onError);useEffect(()=>{errorCallback.current=onError;},[onError]);
   const [status,setStatus]=useState<"idle"|"listening"|"transcribing">("idle");
   const [error,setError]=useState("");const [heard,setHeard]=useState("");
   const cancel=useCallback(()=>{const r=active.current;active.current=null;if(r){r.onend=null;r.onresult=null;r.onerror=null;r.abort();}setStatus("idle");},[]);
@@ -19,7 +20,7 @@ export function usePushToTalk(onTranscript:(text:string)=>void, cancelSpeech:()=
     cancelSpeech();setError("");setHeard("");transcript.current="";
     const r=new Constructor();active.current=r;r.continuous=false;r.interimResults=true;r.lang="en-US";
     r.onresult=e=>{let all="";for(let i=0;i<e.results.length;i++)all+=e.results[i][0].transcript;transcript.current=all;setHeard(all);};
-    r.onerror=e=>{transcript.current="";setError(e.error==="not-allowed"?"Microphone permission denied. You can still type.":"Speech recognition could not finish. Please type or try again.");};
+    r.onerror=e=>{transcript.current="";setError(e.error==="not-allowed"?"Microphone permission denied. You can still type.":"Speech recognition could not finish. Please type or try again.");errorCallback.current?.();};
     r.onend=()=>{if(active.current!==r)return;active.current=null;setStatus("idle");const text=transcript.current.trim();if(text)callback.current(text);};
     try{r.start();setStatus("listening");}catch{active.current=null;setStatus("idle");setError("Microphone unavailable. Please type your question.");}
   },[cancelSpeech]);

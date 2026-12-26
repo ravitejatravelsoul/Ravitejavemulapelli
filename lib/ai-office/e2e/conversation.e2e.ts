@@ -29,7 +29,13 @@ test('conversation: authenticated Headquarters text/voice parity, confirmation a
   });
   await page.goto(base+'/office');assert.match(page.url(),/login/);await page.fill('[name=email]',env.OFFICE_OWNER_EMAIL);await page.fill('[name=password]',password);await page.click('button[type=submit]');await page.waitForURL(base+'/office');
   await page.goto(base+'/office?project='+p.id);await page.locator('[data-ready=true]').waitFor({timeout:60000});await page.getByRole('button',{name:'ENTER OFFICE'}).click();await page.keyboard.press('Escape');await page.getByRole('button',{name:'Owner Command',exact:true}).click();
-  const panel=page.getByTestId('conversation-panel');const send=async(text:string)=>{await panel.getByRole('textbox',{name:'Your question'}).fill(text);await panel.getByRole('button',{name:'Send',exact:true}).click();await panel.getByRole('button',{name:'Send',exact:true}).waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('[data-testid=conversation-panel] button[type=submit]')?.hasAttribute('disabled')).catch(()=>{});};
+  const panel=page.getByTestId('conversation-panel');
+  // GEMINI_API_KEY is unset in this fixture's env (see `env` above) — Gemini
+  // Live must fail closed to the existing text/voice flow, with the
+  // fallback clearly labeled, never silently.
+  await panel.getByTestId('live-voice-unavailable-note').waitFor();
+  await panel.getByTestId('hands-free-toggle').waitFor();
+  const send=async(text:string)=>{await panel.getByRole('textbox',{name:'Your question'}).fill(text);await panel.getByRole('button',{name:'Send',exact:true}).click();await panel.getByRole('button',{name:'Send',exact:true}).waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('[data-testid=conversation-panel] button[type=submit]')?.hasAttribute('disabled')).catch(()=>{});};
   await send('Status');await panel.getByRole('log').getByText(/Conversation fixture:.*0\/0/).waitFor();const first=await panel.getByRole('log').locator('p').last().innerText();
   await panel.getByRole('button',{name:'Microphone',exact:true}).click();await panel.getByRole('button',{name:'Finish speaking',exact:true}).click();await panel.getByTestId('recognized-transcript').waitFor();await page.waitForTimeout(500);assert.equal(await panel.getByRole('log').locator('p').last().innerText(),first);
   await send('Why this design?');await panel.getByText(/temporarily unable/).waitFor();

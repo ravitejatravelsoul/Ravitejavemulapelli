@@ -32,6 +32,14 @@ export function saveTurn(db: DatabaseSync, row: ConversationRow, text: string, a
   const messages = boundedHistory([...JSON.parse(row.messages), { role: "user", text }, { role: "assistant", text: answer }]);
   db.prepare("UPDATE office_conversations SET messages=?, updatedAt=? WHERE id=?").run(JSON.stringify(messages),Date.now(),row.id);
 }
+/** Gemini Live's transcript doesn't arrive as strict user/assistant pairs
+ * (a barge-in can produce two assistant fragments in a row), so this
+ * appends an arbitrary ordered sequence instead of forcing saveTurn()'s
+ * one-pair-at-a-time shape — same bounded-history contract either way. */
+export function saveMessages(db: DatabaseSync, row: ConversationRow, turns: ConversationMessage[]) {
+  const messages = boundedHistory([...JSON.parse(row.messages), ...turns]);
+  db.prepare("UPDATE office_conversations SET messages=?, updatedAt=? WHERE id=?").run(JSON.stringify(messages),Date.now(),row.id);
+}
 export function propose(db: DatabaseSync, row: ConversationRow, action: ConversationAction) {
   const pending = { token: randomUUID(), action, expires: Date.now()+5*60*1000 };
   db.prepare("UPDATE office_conversations SET pending=? WHERE id=?").run(JSON.stringify(pending),row.id);
