@@ -8,15 +8,18 @@ import {
   attachProjectToEmailAssignment,
   createEmailAssignment,
   getEmailMessageByDedupeKey,
+  listPendingEmailNotifications,
+  markEmailNotificationSent,
   recordInboundEmailMessage,
   reserveEmailNotification,
   updateEmailAssignmentStatus,
   updateEmailMessageProcessingStatus,
   type EmailAssignmentKind,
+  type EmailNotificationKind,
   type OfficeEmailAssignmentRow,
   type OfficeEmailMessageRow,
 } from "../domain/office-emails.ts";
-import { authenticateSender } from "./sender-authentication.ts";
+import { authenticateSender, AUTHORIZED_SENDER_ADDRESS } from "./sender-authentication.ts";
 import { getMailProvider, getConfiguredMailboxAddress } from "./provider-factory.ts";
 import type { InboundEmail, MailProvider } from "./mail-provider.ts";
 
@@ -46,6 +49,15 @@ import type { InboundEmail, MailProvider } from "./mail-provider.ts";
 
 const MIN_ACTIONABLE_BODY_LENGTH = 10;
 const MAX_PROJECT_TITLE_LENGTH = 120;
+
+const NOTIFICATION_SUBJECTS: Record<EmailNotificationKind, string> = {
+  ASSIGNMENT_RECEIVED: "Received your request",
+  PROJECT_STARTED: "Your project has started",
+  CLARIFICATION_REQUIRED: "Clarification needed",
+  EXECUTION_BLOCKED: "Work is blocked",
+  PROJECT_COMPLETED: "Your project is ready for review",
+  TEST_SUMMARY: "Test summary",
+};
 
 export type ProcessedMessageOutcome =
   | { kind: "DUPLICATE_SKIPPED"; messageId: string }
@@ -105,8 +117,38 @@ export class EmailAssignmentService {
       processed.push(this.processInboundMessage(db, mailbox, raw, input.ownerId));
     }
 
+    await this.deliverPendingNotifications(db, mailbox);
+
     recordMailboxSyncResult(db, { status: "OK", messagesSeen: fetched.messages.length, nextCheckpoint: fetched.nextCheckpoint });
     return { ok: true, processed };
+  }
+
+  /**
+   * Sends every notification still PENDING (spec §9) — always to the
+   * one authorized owner address, never anywhere derived from message
+   * content. A transient send failure leaves the row PENDING (never
+   * FAILED) so the next sync pass retries it automatically; `
+   * reserveEmailNotification`'s UNIQUE dedupeKey means a retried send
+   * reuses the same row, so two sync passes racing on the same
+   * notification can still produce at most one real email. `
+   * markEmailNotificationFailed` exists for a caller that has decided a
+   * notification will never be retried (e.g. the provider itself is
+   * permanently misconfigured) — this loop doesn't make that call on a
+   * single failure.
+   */
+  private async deliverPendingNotifications(db: DatabaseSync, mailbox: string): Promise<void> {
+    for (const notification of listPendingEmailNotifications(db)) {
+      try {
+        const result = await this.mailProvider.sendEmail(mailbox, {
+          to: AUTHORIZED_SENDER_ADDRESS,
+          subject: `Teja's AI Office: ${NOTIFICATION_SUBJECTS[notification.kind]}`,
+          bodyText: notification.body,
+        });
+        markEmailNotificationSent(db, notification.id, result.providerMessageId);
+      } catch {
+        // Left PENDING — retried on the next sync pass.
+      }
+    }
   }
 
   /** Exposed for synthetic-fixture tests and for a remote-mode worker that already has one parsed message in hand — never bypasses dedupe/auth/classification. */

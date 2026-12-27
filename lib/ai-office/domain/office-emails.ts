@@ -272,6 +272,12 @@ export function markEmailNotificationFailed(db: DatabaseSync, id: string): Offic
   return getEmailNotificationById(db, id) as OfficeEmailNotificationRow;
 }
 
+/** Every notification still awaiting delivery, oldest first — what a sync pass's outbound-send step walks through. */
+export function listPendingEmailNotifications(db: DatabaseSync): OfficeEmailNotificationRow[] {
+  return db.prepare("SELECT * FROM office_email_notifications WHERE status = 'PENDING' ORDER BY createdAt ASC").all() as unknown as
+    OfficeEmailNotificationRow[];
+}
+
 export function listNotificationsForAssignment(db: DatabaseSync, assignmentId: string): OfficeEmailNotificationRow[] {
   return db.prepare("SELECT * FROM office_email_notifications WHERE assignmentId = ? ORDER BY createdAt ASC").all(assignmentId) as unknown as
     OfficeEmailNotificationRow[];
