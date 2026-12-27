@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { LayoutGrid, FolderKanban, Users, FolderOpen, Cpu, BarChart3, Settings, Menu, LogOut, ShieldCheck, Wrench, MessageCircle, History } from "lucide-react";
+import { LayoutGrid, FolderKanban, Users, FolderOpen, Cpu, BarChart3, Settings, Menu, LogOut, ShieldCheck, Wrench, MessageCircle, Mail, History } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,7 @@ const NAV_ITEMS = [
   { href: "/office/analytics", label: "Analytics", icon: BarChart3 },
   { href: "/office/engineer", label: "Engineer", icon: Wrench },
   { href: "/office/communications", label: "Communications", icon: MessageCircle, History },
+  { href: "/office/email-assignments", label: "Email Assignments", icon: Mail },
   { href: "/office/settings", label: "Settings", icon: Settings },
   { href: "/office/classic", label: "Classic Office", icon: History },
 ] as const;

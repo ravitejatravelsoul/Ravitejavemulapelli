@@ -9,6 +9,7 @@ import type { ModelCapability } from "../agents/model-router.ts";
 import { listWorkspaceFileRecords } from "../domain/workspace.ts";
 import { workspaceExists, readFile } from "../workspace/workspace-service.ts";
 import { buildPrompt } from "../providers/shared/structured-output-contract.ts";
+import { buildTaskInstructions } from "../orchestrator/task-instructions.ts";
 import { estimateTokens } from "./token-estimate.ts";
 import { getCapabilityContextBudget, getGlobalAbsoluteMaxEstimatedInputTokens, FREE_REASONING_OUTPUT_RESERVE, type CapabilityContextBudget } from "./capability-budgets.ts";
 import { selectRelevantFiles, extractLocalReferences, type FileCandidate } from "./relevant-files.ts";
@@ -197,7 +198,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
   if (selection.files.length > 0) sectionsIncluded.add("relevant-files");
   if (context.projectSummary) sectionsIncluded.add("compact-project-memory");
 
-  let estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext, requestOverheadTokens);
+  let estimatedInputTokens = estimateForContext(role.id, buildTaskInstructions(role, workingContext), workingContext, requestOverheadTokens);
 
   // ---- Shrink order (Part 6) -----------------------------------------
   // a. Deduplicate history — already applied above (dedupeByText), counted
@@ -210,14 +211,14 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
   if (estimatedInputTokens > budget.targetEstimatedInputTokens && workingContext.relevantDecisions.length > 3) {
     workingContext = { ...workingContext, relevantDecisions: workingContext.relevantDecisions.slice(-3) };
     shrinkStepsApplied.push("trimmed to the 3 most recent decisions");
-    estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext, requestOverheadTokens);
+    estimatedInputTokens = estimateForContext(role.id, buildTaskInstructions(role, workingContext), workingContext, requestOverheadTokens);
   }
 
   // c. Prefer summaries over raw artifact content.
   if (estimatedInputTokens > budget.targetEstimatedInputTokens && workingContext.relevantArtifacts.some((a) => a.content.length > 800)) {
     workingContext = { ...workingContext, relevantArtifacts: workingContext.relevantArtifacts.map((a) => ({ ...a, content: ["requirements", "architecture", "ux-spec"].includes(a.type) ? a.content : truncate(a.content, 800) })) };
     shrinkStepsApplied.push("summarized (truncated) oversized artifacts");
-    estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext, requestOverheadTokens);
+    estimatedInputTokens = estimateForContext(role.id, buildTaskInstructions(role, workingContext), workingContext, requestOverheadTokens);
   }
 
   // d. Exclude further unrelated files — halve the file budget and
@@ -273,7 +274,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
       remediationContext: workingContext.remediationContext ? { ...workingContext.remediationContext, currentFiles: selection.files } : undefined,
     };
     shrinkStepsApplied.push(`reduced included files to the ${tighterBudget.maxFiles} most relevant`);
-    estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext, requestOverheadTokens);
+    estimatedInputTokens = estimateForContext(role.id, buildTaskInstructions(role, workingContext), workingContext, requestOverheadTokens);
     budget.maxFiles = tighterBudget.maxFiles;
   }
 
@@ -295,7 +296,7 @@ export async function optimizeContextForPaidCall(input: OptimizeContextInput): P
         remediationContext: workingContext.remediationContext && trimmedCurrent ? { ...workingContext.remediationContext, currentFiles: trimmedCurrent } : workingContext.remediationContext,
       };
       shrinkStepsApplied.push("trimmed oversized file excerpts (excluding any file the reported failure names directly)");
-      estimatedInputTokens = estimateForContext(role.id, `Perform your assigned "${role.name}" responsibilities for this task.`, workingContext, requestOverheadTokens);
+      estimatedInputTokens = estimateForContext(role.id, buildTaskInstructions(role, workingContext), workingContext, requestOverheadTokens);
     }
   }
 

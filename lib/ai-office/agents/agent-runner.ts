@@ -1,6 +1,7 @@
 import { compatibleSchemaInputTokens, compatibleReviewReasoningReserve } from "../providers/openai-compatible/request-format.ts";
 import { getFreeEligibility } from "../providers/free/free-provider-config.ts";
 import { isFreeRouting } from "../domain/projects.ts";
+import { buildTaskInstructions } from "../orchestrator/task-instructions.ts";
 import "server-only";
 import type { DatabaseSync } from "node:sqlite";
 // Relative + extension-explicit imports throughout this file — required
@@ -1305,7 +1306,7 @@ async function prepareClaudeCall(
   const adapter = new ClaudeAdapter(ctx.clientOverride ? { client: ctx.clientOverride } : undefined);
   const singleCallEstimate = adapter.estimateCost({
     role: role.id,
-    instructions: `Perform your assigned "${role.name}" responsibilities for this task.`,
+    instructions: buildTaskInstructions(role, optimized.context),
     task: optimized.context,
     maxOutputTokens: optimized.allowedOutputTokens,
   });
@@ -1787,25 +1788,27 @@ export async function executeTask(
     // (timeout, malformed JSON, connection error) before it ever
     // consumes one of this task's real, counted attempts — see
     // `runAdapterWithOperationalRetries`'s docblock.
-    const buildInput = () => ({
-      role: role.id,
+    const buildInput = () => {
       // For a Claude call, the Context Budget Manager's trimmed,
       // relevance-selected context (token economics phase) — never the
       // raw, unoptimized `context` built above, which the manager only
       // used as its input. Every other provider is unaffected.
-      task: claudeCall ? claudeCall.optimizedContext : freeContext?.ok ? freeContext.context : context,
-      // Deliberately role-generic, not task.title — task.title is a
-      // display/tracking label built by concatenating the project's own
-      // title (e.g. "Implement backend — Ollama Hello World Build"),
-      // and echoing it here as "instructions" led a real model to treat
-      // the project title as part of the spec (see
-      // TaskContext.authoritativeUserRequest's docblock for the full
-      // incident writeup). The actual work to do lives in
-      // context.authoritativeUserRequest plus the role's own scoped
-      // artifacts, both already part of `context`.
-      instructions: `Perform your assigned "${role.name}" responsibilities for this task.`,
-      maxOutputTokens: claudeCall?.allowedOutputTokens ?? (freeContext?.ok ? freeContext.allowedOutputTokens : undefined),
-    });
+      const effectiveContext = claudeCall ? claudeCall.optimizedContext : freeContext?.ok ? freeContext.context : context;
+      return {
+        role: role.id,
+        task: effectiveContext,
+        // Task-specific, role-aware instructions (orchestrator/task-instructions.ts)
+        // — deliberately still never echoes task.title or the project
+        // title: a real incident showed a model treat an echoed project
+        // title as part of the spec once it appeared inside
+        // "instructions" (see TaskContext.authoritativeUserRequest's
+        // docblock for the full writeup). The actual work to do lives in
+        // context.authoritativeUserRequest plus the role's own scoped
+        // artifacts/acceptance criteria, both already part of `effectiveContext`.
+        instructions: buildTaskInstructions(role, effectiveContext),
+        maxOutputTokens: claudeCall?.allowedOutputTokens ?? (freeContext?.ok ? freeContext.allowedOutputTokens : undefined),
+      };
+    };
 
     if (freeModelSelection) {
       // Free multi-model orchestration phase — cross-model fallback
@@ -1827,7 +1830,7 @@ export async function executeTask(
               if (!shrunk.ok) return null;
               return {
                 estimatedInputTokens: shrunk.telemetry.estimatedInputTokens,
-                buildInput: () => ({ role: role.id, task: shrunk.context, instructions: `Perform your assigned "${role.name}" responsibilities for this task.`, maxOutputTokens: shrunk.allowedOutputTokens }),
+                buildInput: () => ({ role: role.id, task: shrunk.context, instructions: buildTaskInstructions(role, shrunk.context), maxOutputTokens: shrunk.allowedOutputTokens }),
               };
             }
           : undefined,

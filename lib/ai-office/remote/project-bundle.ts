@@ -34,6 +34,14 @@ import type { DatabaseSync } from "node:sqlite";
  *   - audit_log: a global (non-project-scoped) log with no projectId
  *     column at all; not required for task resumability, so not
  *     round-tripped through a project bundle for V1.
+ *   - authorized_repositories, office_email_mailbox_state,
+ *     office_email_messages: mailbox-wide state with no project foreign
+ *     key — a message/assignment exists before any project does, and the
+ *     repository registry/mailbox config outlive any one project's
+ *     lifecycle. These live in the runtime repo's own mailbox-wide state
+ *     file (lib/ai-office/remote/mailbox-state-store.ts), never a project
+ *     bundle. `office_email_assignments` and `office_email_notifications`
+ *     ARE included below — see their own inline comments.
  */
 export const PROJECT_SCOPED_TABLES = [
   "projects",
@@ -59,6 +67,18 @@ export const PROJECT_SCOPED_TABLES = [
   "budget_reservations",
   "escalations",
   "office_conversations",
+  // Email-Driven Autonomous Development phase — an assignment only has a
+  // real `projectId` once it's been resolved into one (NULL until then,
+  // exactly like `escalations.projectId`); a still-unresolved row lives
+  // in mailbox-wide state instead (see the exclusion note above) and is
+  // never included in any project's dump (the generic `projectId = ?`
+  // filter below naturally excludes NULL rows).
+  "office_email_assignments",
+  // Reached only transitively, via its `assignmentId` foreign key into
+  // the now project-scoped `office_email_assignments` — never its own
+  // `projectId` column (it has none), the same pattern
+  // `task_attempts`/`agent_runs` already use via `taskId`/`taskAttemptId`.
+  "office_email_notifications",
 ] as const;
 
 export type ProjectScopedTable = (typeof PROJECT_SCOPED_TABLES)[number];
@@ -126,6 +146,7 @@ export function dumpProjectBundle(db: DatabaseSync, projectId: string): ProjectB
     const scope = table === "projects" ? "id = ?"
       : table === "task_attempts" || table === "task_dependencies" ? "taskId IN (SELECT id FROM tasks WHERE projectId = ?)"
       : table === "agent_runs" ? "taskAttemptId IN (SELECT id FROM task_attempts WHERE taskId IN (SELECT id FROM tasks WHERE projectId = ?))"
+      : table === "office_email_notifications" ? "assignmentId IN (SELECT id FROM office_email_assignments WHERE projectId = ?)"
       : "projectId = ?";
     tables[table] = db.prepare(`SELECT * FROM ${table} WHERE ${scope}`).all(projectId) as SqliteRow[];
   }

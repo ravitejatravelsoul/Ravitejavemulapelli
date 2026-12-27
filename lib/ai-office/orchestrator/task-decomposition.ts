@@ -8,6 +8,7 @@ import { createWorkPackageTask, rewireTaskDependents, markTaskDecomposed, listTa
 import { recordEvent } from "../domain/events.ts";
 import { estimateTokens } from "../context/token-estimate.ts";
 import { buildPrompt } from "../providers/shared/structured-output-contract.ts";
+import { buildTaskInstructions } from "./task-instructions.ts";
 
 /**
  * Generic token-aware execution (2026-12-01) — Scenario D exposed a
@@ -36,9 +37,6 @@ import { buildPrompt } from "../providers/shared/structured-output-contract.ts";
 /** Below this, splitting buys nothing real (a 1-criterion task is already as small as this mechanism can make it) — the caller's own call site falls through to the existing, honest "too large, not sent" failure instead. */
 export const MIN_CRITERIA_TO_DECOMPOSE = 2;
 
-function instructionsFor(role: AgentRoleRow): string {
-  return `Perform your assigned "${role.name}" responsibilities for this task.`;
-}
 
 /**
  * Real incident (2026-12-02, Scenario D, found via the real decision-time
@@ -74,7 +72,7 @@ function estimateForCriteria(role: AgentRoleRow, baseContext: TaskContext, crite
     workPackageContext: baseContext.workPackageContext ? { ...baseContext.workPackageContext, currentFiles: [] } : undefined,
     remediationContext: baseContext.remediationContext ? { ...baseContext.remediationContext, currentFiles: [] } : undefined,
   };
-  return estimateTokens(buildPrompt({ role: role.id, instructions: instructionsFor(role), task: context }));
+  return estimateTokens(buildPrompt({ role: role.id, instructions: buildTaskInstructions(role, context), task: context }));
 }
 
 /** Contiguous, equal-count chunks — simple and deterministic. Real fit is verified separately (`planDecomposition` increases `groupCount` until every chunk's own real estimate fits), so imperfect size balance here costs at most a couple of extra iterations, never correctness. */

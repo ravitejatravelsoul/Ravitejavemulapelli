@@ -24,7 +24,7 @@ describe("clean DB creation + migrations from zero", () => {
     const db = openDatabase(join(dir, "fresh.db"));
 
     const result = runMigrations(db);
-    assert.equal(result.version, 18);
+    assert.equal(result.version, 19);
     assert.deepEqual(result.applied, [
       "001-init.sql",
       "002-budget-and-approval-scope.sql",
@@ -44,8 +44,9 @@ describe("clean DB creation + migrations from zero", () => {
       "016-separate-routing-mode.sql",
       "017-conversation-qualification.sql",
       "018-add-acceptance-criteria-and-decomposition.sql",
+      "019-add-email-assignment-automation.sql",
     ]);
-    assert.equal(getSchemaVersion(db), 18);
+    assert.equal(getSchemaVersion(db), 19);
 
     const tableCount = db
       .prepare("SELECT COUNT(*) as count FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'")
@@ -62,11 +63,11 @@ describe("migrations are idempotent / safe to run repeatedly", () => {
     const t = createTestDb({ seed: false });
     const first = runMigrations(t.db); // no-op, createTestDb already migrated
     assert.deepEqual(first.applied, []);
-    assert.equal(first.version, 18);
+    assert.equal(first.version, 19);
 
     const second = runMigrations(t.db);
     assert.deepEqual(second.applied, []);
-    assert.equal(second.version, 18);
+    assert.equal(second.version, 19);
     t.close();
   });
 });
@@ -99,6 +100,7 @@ describe("schema version is inspectable", () => {
       { version: 16, name: "016-separate-routing-mode.sql" },
       { version: 17, name: "017-conversation-qualification.sql" },
       { version: 18, name: "018-add-acceptance-criteria-and-decomposition.sql" },
+      { version: 19, name: "019-add-email-assignment-automation.sql" },
     ]);
     t.close();
   });
@@ -153,8 +155,9 @@ describe("migrations 002+003+004+005 apply cleanly on top of an existing v1 data
       "016-separate-routing-mode.sql",
       "017-conversation-qualification.sql",
       "018-add-acceptance-criteria-and-decomposition.sql",
+      "019-add-email-assignment-automation.sql",
     ]);
-    assert.equal(getSchemaVersion(db), 18);
+    assert.equal(getSchemaVersion(db), 19);
 
     // The pre-existing rows survive, unmodified except for the new
     // columns now existing (and being NULL, since this data predates
@@ -437,7 +440,7 @@ describe("DB survives reopen/reconnect", () => {
     t.db.close();
 
     const reopened = reopenTestDb(dir);
-    assert.equal(getSchemaVersion(reopened), 18);
+    assert.equal(getSchemaVersion(reopened), 19);
     const roles = reopened.prepare("SELECT COUNT(*) as count FROM agent_roles").get() as { count: number };
     assert.equal(roles.count, AGENT_ROLE_CATALOG.length);
     reopened.close();
