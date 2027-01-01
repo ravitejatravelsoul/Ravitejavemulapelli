@@ -16,6 +16,7 @@ import {
 } from "../lib/ai-office/remote/remote-state-store.ts";
 import { readMailboxState, writeMailboxState, restoreMailboxState, dumpMailboxState } from "../lib/ai-office/remote/mailbox-state-store.ts";
 import { GitHubClient, checkRateLimit } from "../lib/ai-office/remote/github-client.ts";
+import { readModelCatalog } from "../lib/ai-office/remote/model-catalog.ts";
 
 /**
  * The email mailbox's own sync pass — spec §2's "background inbox sync
@@ -113,15 +114,33 @@ async function runRemote(): Promise<void> {
     return;
   }
 
+  // Real autonomous execution (this phase's whole point — work that
+  // happens without the owner's machine staying on) requires real
+  // free-model routing, exactly like the Headquarters "Start New
+  // Project" remote action (app/office/actions/remote-projects.ts).
+  // If no catalog has been synchronized yet, or a worker currently
+  // holds its lease, skip this cycle entirely rather than consume
+  // inbound mail into projects nothing can really execute — the next
+  // scheduled run retries, same as the rate-limit pre-flight above.
+  const { catalog } = await readModelCatalog(remoteConfig);
+  if (!catalog) {
+    log("no model catalog has been synchronized yet — real free-model execution isn't available; skipping this run so inbound mail isn't consumed.");
+    return;
+  }
+  if (catalog.lease) {
+    log("model catalog is currently leased by another worker — skipping this run.");
+    return;
+  }
+
   // No existing project bundle is ever hydrated here: every assignment
   // this pipeline resolves — new idea or existing-repository
   // enhancement alike — creates a brand-new office project (see
   // email-assignment-service.ts's module docblock for why "existing
   // project enhancement" doesn't yet reuse an already-hydrated bundle).
-  const db = hydrateEphemeralDb(office, null);
+  const db = hydrateEphemeralDb(office, null, catalog);
   restoreMailboxState(db, mailboxState);
 
-  const service = new EmailAssignmentService();
+  const service = new EmailAssignmentService(undefined, "FREE_MULTI_MODEL");
   const result = await service.syncOnce(db, { ownerId: REMOTE_SYNTHETIC_OWNER_ID });
   if (result.skippedReason) {
     log(`skipped: ${result.skippedReason}`);

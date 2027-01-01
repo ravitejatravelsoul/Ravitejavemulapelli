@@ -1,7 +1,9 @@
 import "server-only";
 import type { DatabaseSync } from "node:sqlite";
-import { createProjectWithIdea } from "../domain/projects.ts";
+import { createProjectWithIdea, routingModeHonored, type RoutingMode } from "../domain/projects.ts";
 import { planProject } from "../orchestrator/orchestrator.ts";
+import { requiredCapabilitiesForTask } from "../agents/free-model-capabilities.ts";
+import { selectFreeModel } from "../agents/free-model-router.ts";
 import { findActiveAuthorizedRepositoryByFullName } from "../domain/authorized-repositories.ts";
 import { getOrCreateMailboxState, recordMailboxSyncResult } from "../domain/mailbox-config.ts";
 import {
@@ -66,7 +68,8 @@ export type ProcessedMessageOutcome =
   | { kind: "CLARIFICATION_NEEDED"; messageId: string; assignmentId: string }
   | { kind: "NEW_PROJECT_STARTED"; messageId: string; assignmentId: string; projectId: string }
   | { kind: "EXISTING_PROJECT_ENHANCEMENT_STARTED"; messageId: string; assignmentId: string; projectId: string; targetRepositoryFullName: string }
-  | { kind: "PLANNING_FAILED"; messageId: string; assignmentId: string };
+  | { kind: "PLANNING_FAILED"; messageId: string; assignmentId: string }
+  | { kind: "FREE_MODEL_UNAVAILABLE"; messageId: string; assignmentId: string };
 
 export interface SyncResult {
   ok: boolean;
@@ -87,9 +90,22 @@ function deriveProjectTitle(subject: string, bodyText: string): string {
 
 export class EmailAssignmentService {
   private readonly mailProvider: MailProvider;
+  private readonly preferredRoutingMode: RoutingMode;
 
-  constructor(mailProvider: MailProvider = getMailProvider()) {
+  /**
+   * `preferredRoutingMode` defaults to `"STANDARD"` — every existing
+   * local caller keeps creating exactly the same simulated/local
+   * projects it always has. The remote email-sync entrypoint
+   * (scripts/ai-office-email-sync.ts) is the one caller that passes
+   * `"FREE_MULTI_MODEL"`, since real autonomous execution without the
+   * owner's machine staying on requires the same real free-model
+   * routing the Headquarters "Start New Project" remote action already
+   * proves safe — never a silent fallback to simulated execution (see
+   * the fail-closed checks in `classifyAndAssign`).
+   */
+  constructor(mailProvider: MailProvider = getMailProvider(), preferredRoutingMode: RoutingMode = "STANDARD") {
     this.mailProvider = mailProvider;
+    this.preferredRoutingMode = preferredRoutingMode;
   }
 
   /**
@@ -235,13 +251,51 @@ export class EmailAssignmentService {
     }
 
     const title = deriveProjectTitle(message.subject, bodyText);
-    const { project } = createProjectWithIdea(db, { title, rawIdeaText: bodyText, ownerId });
+    const { project } = createProjectWithIdea(db, { title, rawIdeaText: bodyText, ownerId, routingMode: this.preferredRoutingMode });
 
     try {
       planProject(db, project.id);
     } catch {
       updateEmailAssignmentStatus(db, assignment.id, "BLOCKED", { blockedReason: "Project was created, but automatic planning failed." });
       return { kind: "PLANNING_FAILED", messageId: message.id, assignmentId: assignment.id };
+    }
+
+    // Fail-closed invariant, mirrored from createRemoteProjectAction
+    // (app/office/actions/remote-projects.ts): a FREE_MULTI_MODEL
+    // request must never quietly become a STANDARD/simulated project,
+    // and never be attached/dispatched unless every planned task has a
+    // currently qualified, healthy free model. Real autonomous
+    // execution is the whole point of an email-triggered assignment —
+    // a project nothing can really execute is reported as blocked, not
+    // silently handed to simulated/local fallback.
+    if (!routingModeHonored(this.preferredRoutingMode, project.routingMode)) {
+      updateEmailAssignmentStatus(db, assignment.id, "BLOCKED", {
+        blockedReason: "Internal routing error: real free-model execution was required but could not be persisted. No project was dispatched.",
+      });
+      reserveEmailNotification(db, {
+        assignmentId: assignment.id,
+        kind: "EXECUTION_BLOCKED",
+        body: `Your request ("${title}") could not be started: real free-model execution was required but could not be persisted. No project was dispatched — this will need a look from the owner.`,
+      });
+      return { kind: "FREE_MODEL_UNAVAILABLE", messageId: message.id, assignmentId: assignment.id };
+    }
+
+    if (this.preferredRoutingMode === "FREE_MULTI_MODEL") {
+      const tasks = db.prepare("SELECT roleId, title FROM tasks WHERE projectId = ?").all(project.id) as Array<{ roleId: string; title: string }>;
+      for (const task of tasks) {
+        const required = requiredCapabilitiesForTask(task.roleId, task.title);
+        if (!selectFreeModel(db, { capability: required[0]!, requiredCapabilities: required })) {
+          updateEmailAssignmentStatus(db, assignment.id, "BLOCKED", {
+            blockedReason: `No currently qualified, enabled free model supports the "${task.roleId}" role's required capabilities (${required.join(", ")}). No project was dispatched.`,
+          });
+          reserveEmailNotification(db, {
+            assignmentId: assignment.id,
+            kind: "EXECUTION_BLOCKED",
+            body: `Your request ("${title}") is ready to start, but no currently qualified free model is available for the "${task.roleId}" role. No project was dispatched — it will be retried automatically once a qualified model is available again.`,
+          });
+          return { kind: "FREE_MODEL_UNAVAILABLE", messageId: message.id, assignmentId: assignment.id };
+        }
+      }
     }
 
     attachProjectToEmailAssignment(db, assignment.id, project.id);

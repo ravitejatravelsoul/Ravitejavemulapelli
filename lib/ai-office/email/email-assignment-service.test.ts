@@ -6,10 +6,25 @@ import { addAuthorizedRepository } from "../domain/authorized-repositories.ts";
 import { setMailboxEnabled } from "../domain/mailbox-config.ts";
 import { listRecentEmailMessages, listRecentEmailAssignments, listRecentEmailNotifications } from "../domain/office-emails.ts";
 import { getProject } from "../domain/projects.ts";
+import { upsertModelRegistryEntry, recordModelHealthCheck, setModelBenchmarkScore } from "../domain/model-registry.ts";
+import { TASK_CAPABILITIES } from "../agents/free-model-capabilities.ts";
+import { findEmailAssignmentByMessageId } from "../domain/office-emails.ts";
 import { MockMailProvider } from "./mock-mail-provider.ts";
 import { EmailAssignmentService } from "./email-assignment-service.ts";
 import { AUTHORIZED_SENDER_ADDRESS } from "./sender-authentication.ts";
 import type { InboundEmail } from "./mail-provider.ts";
+import type { DatabaseSync } from "node:sqlite";
+
+/** Registers one free model that covers every task capability, healthy and qualified — mirrors agent-runner-free-model.test.ts's exact fixture recipe so a FREE_MULTI_MODEL project's real capability gate passes regardless of which roles the orchestrator selects. */
+function seedQualifiedFreeModel(db: DatabaseSync, provider: string, modelId: string): void {
+  process.env[`${provider.toUpperCase()}_API_KEY`] = "test-key";
+  process.env[`AI_OFFICE_${provider.toUpperCase()}_FREE_TIER_CONFIRMED`] = "true";
+  const key = `AI_OFFICE_${provider.toUpperCase()}_FREE_MODELS`;
+  process.env[key] = [process.env[key], modelId].filter(Boolean).join(",");
+  upsertModelRegistryEntry(db, { provider, modelId, displayName: modelId, capabilities: [...TASK_CAPABILITIES], structuredOutput: true });
+  recordModelHealthCheck(db, provider, modelId, { health: "HEALTHY" });
+  setModelBenchmarkScore(db, provider, modelId, { score: 60, qualified: true });
+}
 
 function trustedFixture(overrides: Partial<InboundEmail> = {}): InboundEmail {
   return {
@@ -277,6 +292,53 @@ describe("EmailAssignmentService — acceptance-style scenarios against syntheti
     assert.ok(roleIds.has("backend-developer"), "expects a backend task");
     assert.ok(roleIds.has("qa-agent"), "expects a QA task");
     assert.ok(roleIds.size >= 3, `expects multiple coordinated roles, got: ${[...roleIds].join(", ")}`);
+
+    t.close();
+  });
+
+  test("FREE_MULTI_MODEL routing: with no qualified free model available, the assignment is blocked — never a silent fallback to a simulated project", async () => {
+    const t = createTestDb();
+    const owner = createOwner(t.db, { email: "owner@example.com", passwordHash: "test" });
+    const provider = new MockMailProvider();
+    const service = new EmailAssignmentService(provider, "FREE_MULTI_MODEL");
+
+    provider.enqueueInbound(trustedFixture());
+    const result = await service.syncOnce(t.db, { ownerId: owner.id });
+    assert.equal(result.processed[0].kind, "FREE_MODEL_UNAVAILABLE");
+
+    const assignmentId = (result.processed[0] as { assignmentId: string }).assignmentId;
+    const messages = listRecentEmailMessages(t.db);
+    const assignment = findEmailAssignmentByMessageId(t.db, messages[0].id);
+    assert.ok(assignment);
+    assert.equal(assignment?.id, assignmentId);
+    assert.equal(assignment?.status, "BLOCKED");
+    assert.equal(assignment?.projectId, null, "never attach a project that has no real model to execute it");
+
+    const notifications = listRecentEmailNotifications(t.db);
+    assert.ok(notifications.some((n) => n.kind === "EXECUTION_BLOCKED"));
+    assert.ok(!notifications.some((n) => n.kind === "PROJECT_STARTED"), "must never claim a project started when nothing can execute it");
+
+    t.close();
+  });
+
+  test("FREE_MULTI_MODEL routing: with a qualified free model available, the project is created, persisted as FREE_MULTI_MODEL, and started normally", async () => {
+    const t = createTestDb();
+    const owner = createOwner(t.db, { email: "owner@example.com", passwordHash: "test" });
+    seedQualifiedFreeModel(t.db, "groq", "free-model-fixture");
+    const provider = new MockMailProvider();
+    const service = new EmailAssignmentService(provider, "FREE_MULTI_MODEL");
+
+    provider.enqueueInbound(trustedFixture());
+    const result = await service.syncOnce(t.db, { ownerId: owner.id });
+    assert.equal(result.processed[0].kind, "NEW_PROJECT_STARTED");
+
+    const projectId = (result.processed[0] as { projectId: string }).projectId;
+    const project = getProject(t.db, projectId);
+    assert.equal(project?.routingMode, "FREE_MULTI_MODEL");
+
+    const notifications = listRecentEmailNotifications(t.db);
+    assert.ok(notifications.some((n) => n.kind === "PROJECT_STARTED"));
+    assert.ok(!notifications.some((n) => n.kind === "EXECUTION_BLOCKED"));
 
     t.close();
   });
