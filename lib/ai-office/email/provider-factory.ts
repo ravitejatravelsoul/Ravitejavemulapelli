@@ -33,7 +33,7 @@ export function getMailProvider(): MailProvider {
 
 /** The configured mailbox address this office receives assignment emails at — defaults to the documented preferred address when unset, since it's used for display (Email Assignment Center) even before real credentials exist. */
 export function getConfiguredMailboxAddress(): string {
-  return process.env.GMAIL_MAILBOX_ADDRESS || "teja.ai.office@gmail.com";
+  return process.env.GMAIL_MAILBOX_ADDRESS || "tejasaioffice@gmail.com";
 }
 
 /** True only when real Gmail credentials are actually configured — distinct from `EMAIL_PROVIDER === "gmail"` alone, so the UI can show an honest "not configured" state (spec §2's fallback requirement) rather than claiming readiness it doesn't have. */
